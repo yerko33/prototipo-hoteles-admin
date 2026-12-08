@@ -1,6 +1,7 @@
 import express, { Request, Response, NextFunction } from 'express';
 import dotenv from 'dotenv';
 import { neon } from '@neondatabase/serverless';
+import { put } from '@vercel/blob';
 import crypto from 'crypto';
 
 dotenv.config({ path: '.env.local' });
@@ -129,6 +130,17 @@ async function initSchemaAndSeed(): Promise<void> {
   `;
 
   await sql`
+    CREATE TABLE IF NOT EXISTS room_units (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      unit_number TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'activa',
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      UNIQUE(room_id, unit_number)
+    )
+  `;
+
+  await sql`
     CREATE TABLE IF NOT EXISTS bookings (
       id TEXT PRIMARY KEY,
       booking_code TEXT UNIQUE NOT NULL,
@@ -150,6 +162,40 @@ async function initSchemaAndSeed(): Promise<void> {
       guest_country TEXT DEFAULT 'Chile',
       special_requests TEXT DEFAULT '',
       status TEXT NOT NULL DEFAULT 'confirmada',
+      unit_id TEXT,
+      unit_number TEXT,
+      checked_in_at TIMESTAMPTZ,
+      checked_out_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `;
+
+  await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS unit_id TEXT`;
+  await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS unit_number TEXT`;
+  await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS checked_in_at TIMESTAMPTZ`;
+  await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS checked_out_at TIMESTAMPTZ`;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS service_catalog (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'extra',
+      price_clp INTEGER NOT NULL DEFAULT 0,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `;
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS booking_charges (
+      id TEXT PRIMARY KEY,
+      booking_id TEXT NOT NULL,
+      service_id TEXT,
+      description TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'extra',
+      quantity INTEGER NOT NULL DEFAULT 1,
+      unit_price_clp INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT DEFAULT '',
       created_at TIMESTAMPTZ DEFAULT NOW()
     )
   `;
@@ -167,6 +213,7 @@ async function initSchemaAndSeed(): Promise<void> {
     )
   `;
 
+  // Seed default users if empty
   const existingUsers = await sql`SELECT COUNT(*)::int AS count FROM admin_users`;
   if ((existingUsers[0]?.count ?? 0) === 0) {
     const adminHash = hashPassword('AdminNativa2026!');
@@ -179,11 +226,48 @@ async function initSchemaAndSeed(): Promise<void> {
       ON CONFLICT (email) DO NOTHING
     `;
   }
+
+  // Seed 2 initial physical units per room if room_units is empty
+  const existingUnits = await sql`SELECT COUNT(*)::int AS count FROM room_units`;
+  if ((existingUnits[0]?.count ?? 0) === 0) {
+    const existingRooms = await sql`SELECT id FROM rooms ORDER BY created_at ASC`;
+    let unitSeq = 101;
+    for (const r of existingRooms) {
+      for (let i = 0; i < 2; i++) {
+        const num = String(unitSeq++);
+        await sql`
+          INSERT INTO room_units (id, room_id, unit_number, status)
+          VALUES (${`unit-${r.id}-${num}`}, ${r.id}, ${num}, 'activa')
+          ON CONFLICT DO NOTHING
+        `;
+      }
+    }
+  }
+
+  // Seed default hotel services catalog if empty
+  const existingServices = await sql`SELECT COUNT(*)::int AS count FROM service_catalog`;
+  if ((existingServices[0]?.count ?? 0) === 0) {
+    const defaults = [
+      { id: 'srv-desayuno-suite', name: 'Desayuno Campesino a la Habitación', category: 'comida', price: 18000 },
+      { id: 'srv-cena-raices', name: 'Cena Maridaje 4 Tiempos Restaurante Raíces', category: 'comida', price: 55000 },
+      { id: 'srv-tabla-vinos', name: 'Tabla Artesanal & Copa de Vino Reserva', category: 'bebida', price: 28000 },
+      { id: 'srv-hottub', name: 'Sesión Privada Hot Tub con Eucalipto', category: 'spa', price: 42000 },
+      { id: 'srv-masaje-duo', name: 'Masaje Descontracturante en Pareja (60 min)', category: 'spa', price: 85000 },
+      { id: 'srv-late-checkout', name: 'Late Check-Out Extendido (15:00 hrs)', category: 'extra', price: 45000 },
+    ];
+    for (const s of defaults) {
+      await sql`
+        INSERT INTO service_catalog (id, name, category, price_clp, active)
+        VALUES (${s.id}, ${s.name}, ${s.category}, ${s.price}, TRUE)
+        ON CONFLICT (id) DO NOTHING
+      `;
+    }
+  }
 }
 
 const app = express();
 const COOKIE_NAME = 'nativa_session';
-app.use(express.json());
+app.use(express.json({ limit: '8mb' }));
 
 interface AuthedRequest extends Request {
   user?: SessionPayload;
@@ -260,6 +344,13 @@ function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
   return next();
 }
 
+function requireReceptionist(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (!req.user || req.user.role !== 'receptionist') {
+    return res.status(403).json({ error: 'Acceso restringido a perfil Recepcionista' });
+  }
+  return next();
+}
+
 function slugify(value: string): string {
   return value
     .toLowerCase()
@@ -269,6 +360,7 @@ function slugify(value: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
+// --- AUTH ---
 app.post('/api/auth/login', async (req, res) => {
   try {
     await ensureSchema();
@@ -326,6 +418,7 @@ app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
   });
 });
 
+// --- MI CUENTA (AMBOS PERFILES) ---
 app.post('/api/account/password', requireAuth, async (req: AuthedRequest, res) => {
   try {
     const { currentPassword, newPassword } = req.body || {};
@@ -355,10 +448,50 @@ app.post('/api/account/password', requireAuth, async (req: AuthedRequest, res) =
   }
 });
 
-app.get('/api/bookings', requireAuth, async (_req, res) => {
+// --- SUBIDA DE IMAGEN OPTIMIZADA A VERCEL BLOB (SOLO ADMIN) ---
+app.post('/api/upload', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const { filename, contentType, dataBase64 } = req.body || {};
+    if (!dataBase64 || !contentType) {
+      return res.status(400).json({ error: 'Archivo de imagen inválido' });
+    }
+    const allowed = ['image/webp', 'image/jpeg', 'image/png'];
+    if (!allowed.includes(String(contentType))) {
+      return res.status(400).json({ error: 'Formato no permitido. Usa JPG, PNG o WebP.' });
+    }
+    const base64Clean = String(dataBase64).replace(/^data:image\/\w+;base64,/, '');
+    const buffer = Buffer.from(base64Clean, 'base64');
+    if (buffer.length > 4 * 1024 * 1024) {
+      return res.status(400).json({ error: 'La imagen optimizada supera los 4 MB' });
+    }
+    const ext = contentType === 'image/webp' ? 'webp' : contentType === 'image/png' ? 'png' : 'jpg';
+    const safeName = slugify(String(filename || 'habitacion').replace(/\.[^.]+$/, '')) || 'habitacion';
+    const blob = await put(`rooms/${safeName}-${Date.now()}.${ext}`, buffer, {
+      access: 'public',
+      contentType: String(contentType),
+    });
+    return res.status(201).json({ url: blob.url });
+  } catch (err) {
+    console.error('Upload error:', err);
+    return res.status(500).json({ error: 'Error al subir la imagen a Vercel Blob' });
+  }
+});
+
+// --- RESERVAS, CHECK-IN, FOLIO Y CHECK-OUT (SOLO RECEPCIONISTA) ---
+app.get('/api/bookings', requireAuth, requireReceptionist, async (_req, res) => {
   try {
     const sql = getSql();
-    const rows = await sql`SELECT * FROM bookings ORDER BY created_at DESC LIMIT 300`;
+    const rows = await sql`
+      SELECT b.*,
+        COALESCE((
+          SELECT SUM(bc.quantity * bc.unit_price_clp)::int
+          FROM booking_charges bc
+          WHERE bc.booking_id = b.id
+        ), 0) AS charges_total_clp
+      FROM bookings b
+      ORDER BY b.created_at DESC
+      LIMIT 300
+    `;
     return res.json({ bookings: rows });
   } catch (err) {
     console.error('Get bookings error:', err);
@@ -366,11 +499,11 @@ app.get('/api/bookings', requireAuth, async (_req, res) => {
   }
 });
 
-app.patch('/api/bookings/:id', requireAuth, async (req, res) => {
+app.patch('/api/bookings/:id', requireAuth, requireReceptionist, async (req, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body || {};
-    const allowed = ['confirmada', 'pendiente', 'completada', 'cancelada'];
+    const allowed = ['confirmada', 'pendiente', 'hospedado', 'completada', 'cancelada'];
     if (!allowed.includes(String(status).toLowerCase())) {
       return res.status(400).json({ error: 'Estado de reserva inválido' });
     }
@@ -391,6 +524,179 @@ app.patch('/api/bookings/:id', requireAuth, async (req, res) => {
   }
 });
 
+app.get('/api/bookings/:id/available-units', requireAuth, requireReceptionist, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const sql = getSql();
+    const bookingRows = await sql`SELECT * FROM bookings WHERE id = ${id} LIMIT 1`;
+    const booking = bookingRows[0];
+    if (!booking) {
+      return res.status(404).json({ error: 'Reserva no encontrada' });
+    }
+
+    const units = await sql`
+      SELECT u.*
+      FROM room_units u
+      WHERE u.room_id = ${booking.room_id}
+        AND u.status = 'activa'
+        AND NOT EXISTS (
+          SELECT 1 FROM bookings b2
+          WHERE b2.unit_id = u.id
+            AND b2.id <> ${booking.id}
+            AND b2.status = 'hospedado'
+        )
+      ORDER BY u.unit_number ASC
+    `;
+    return res.json({ units });
+  } catch (err) {
+    console.error('Available units error:', err);
+    return res.status(500).json({ error: 'Error al consultar unidades disponibles' });
+  }
+});
+
+app.post('/api/bookings/:id/checkin', requireAuth, requireReceptionist, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { unitId } = req.body || {};
+    if (!unitId) {
+      return res.status(400).json({ error: 'Debes seleccionar un número de habitación' });
+    }
+    const sql = getSql();
+    const bookingRows = await sql`SELECT * FROM bookings WHERE id = ${id} LIMIT 1`;
+    const booking = bookingRows[0];
+    if (!booking) return res.status(404).json({ error: 'Reserva no encontrada' });
+    if (booking.status !== 'confirmada' && booking.status !== 'pendiente') {
+      return res.status(400).json({ error: 'Solo se puede hacer check-in a reservas confirmadas o pendientes' });
+    }
+
+    const unitRows = await sql`
+      SELECT * FROM room_units WHERE id = ${String(unitId)} AND room_id = ${booking.room_id} LIMIT 1
+    `;
+    const unit = unitRows[0];
+    if (!unit || unit.status !== 'activa') {
+      return res.status(400).json({ error: 'La habitación seleccionada no está activa' });
+    }
+
+    const occupied = await sql`
+      SELECT id FROM bookings WHERE unit_id = ${unit.id} AND status = 'hospedado' AND id <> ${booking.id} LIMIT 1
+    `;
+    if (occupied[0]) {
+      return res.status(409).json({ error: `La habitación ${unit.unit_number} ya está ocupada` });
+    }
+
+    const updated = await sql`
+      UPDATE bookings
+      SET
+        status = 'hospedado',
+        unit_id = ${unit.id},
+        unit_number = ${unit.unit_number},
+        checked_in_at = NOW()
+      WHERE id = ${id}
+      RETURNING *
+    `;
+    return res.json({ booking: updated[0] });
+  } catch (err) {
+    console.error('Check-in error:', err);
+    return res.status(500).json({ error: 'Error al registrar check-in' });
+  }
+});
+
+app.get('/api/bookings/:id/folio', requireAuth, requireReceptionist, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const sql = getSql();
+    const bookingRows = await sql`SELECT * FROM bookings WHERE id = ${id} LIMIT 1`;
+    const booking = bookingRows[0];
+    if (!booking) return res.status(404).json({ error: 'Reserva no encontrada' });
+
+    const charges = await sql`
+      SELECT * FROM booking_charges WHERE booking_id = ${id} ORDER BY created_at DESC
+    `;
+    const services = await sql`
+      SELECT * FROM service_catalog WHERE active = TRUE ORDER BY category ASC, name ASC
+    `;
+    const chargesTotalClp = charges.reduce(
+      (sum: number, c: any) => sum + Number(c.quantity) * Number(c.unit_price_clp),
+      0
+    );
+    return res.json({
+      booking,
+      charges,
+      services,
+      chargesTotalClp,
+      grandTotalClp: Number(booking.total_clp || 0) + chargesTotalClp,
+    });
+  } catch (err) {
+    console.error('Get folio error:', err);
+    return res.status(500).json({ error: 'Error al cargar folio de consumos' });
+  }
+});
+
+app.post('/api/bookings/:id/charges', requireAuth, requireReceptionist, async (req: AuthedRequest, res) => {
+  try {
+    const { id } = req.params;
+    const { serviceId, quantity } = req.body || {};
+    const qty = Math.max(1, Number(quantity || 1));
+    if (!serviceId) {
+      return res.status(400).json({ error: 'Selecciona un servicio del catálogo' });
+    }
+    const sql = getSql();
+    const bookingRows = await sql`SELECT id, status FROM bookings WHERE id = ${id} LIMIT 1`;
+    if (!bookingRows[0]) return res.status(404).json({ error: 'Reserva no encontrada' });
+    if (bookingRows[0].status !== 'hospedado') {
+      return res.status(400).json({ error: 'Solo se pueden cargar consumos a huéspedes con check-in activo' });
+    }
+
+    const srvRows = await sql`SELECT * FROM service_catalog WHERE id = ${String(serviceId)} LIMIT 1`;
+    const srv = srvRows[0];
+    if (!srv) return res.status(404).json({ error: 'Servicio no encontrado' });
+
+    const chargeId = `chg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const inserted = await sql`
+      INSERT INTO booking_charges (id, booking_id, service_id, description, category, quantity, unit_price_clp, created_by)
+      VALUES (${chargeId}, ${id}, ${srv.id}, ${srv.name}, ${srv.category}, ${qty}, ${srv.price_clp}, ${req.user!.name})
+      RETURNING *
+    `;
+    return res.status(201).json({ charge: inserted[0] });
+  } catch (err) {
+    console.error('Add charge error:', err);
+    return res.status(500).json({ error: 'Error al agregar consumo' });
+  }
+});
+
+app.delete('/api/bookings/:id/charges/:chargeId', requireAuth, requireReceptionist, async (req, res) => {
+  try {
+    const { id, chargeId } = req.params;
+    const sql = getSql();
+    await sql`DELETE FROM booking_charges WHERE id = ${chargeId} AND booking_id = ${id}`;
+    return res.json({ success: true });
+  } catch (err) {
+    console.error('Delete charge error:', err);
+    return res.status(500).json({ error: 'Error al eliminar consumo' });
+  }
+});
+
+app.post('/api/bookings/:id/checkout', requireAuth, requireReceptionist, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const sql = getSql();
+    const updated = await sql`
+      UPDATE bookings
+      SET status = 'completada', checked_out_at = NOW()
+      WHERE id = ${id} AND status = 'hospedado'
+      RETURNING *
+    `;
+    if (!updated[0]) {
+      return res.status(400).json({ error: 'La reserva debe estar en estado Hospedado para hacer check-out' });
+    }
+    return res.json({ booking: updated[0] });
+  } catch (err) {
+    console.error('Check-out error:', err);
+    return res.status(500).json({ error: 'Error al realizar check-out' });
+  }
+});
+
+// --- TIPOS DE HABITACIÓN (SOLO ADMIN) ---
 app.get('/api/room-types', requireAuth, requireAdmin, async (_req, res) => {
   try {
     const sql = getSql();
@@ -409,18 +715,12 @@ app.get('/api/room-types', requireAuth, requireAdmin, async (_req, res) => {
 app.post('/api/room-types', requireAuth, requireAdmin, async (req, res) => {
   try {
     const { label, slug, description } = req.body || {};
-    if (!label) {
-      return res.status(400).json({ error: 'El nombre del tipo es obligatorio' });
-    }
+    if (!label) return res.status(400).json({ error: 'El nombre del tipo es obligatorio' });
     const cleanSlug = slugify(String(slug || label));
-    if (!cleanSlug) {
-      return res.status(400).json({ error: 'Slug inválido' });
-    }
+    if (!cleanSlug) return res.status(400).json({ error: 'Slug inválido' });
     const sql = getSql();
     const existing = await sql`SELECT id FROM room_types WHERE slug = ${cleanSlug} LIMIT 1`;
-    if (existing[0]) {
-      return res.status(409).json({ error: 'Ya existe un tipo con ese identificador' });
-    }
+    if (existing[0]) return res.status(409).json({ error: 'Ya existe un tipo con ese identificador' });
     const countRows = await sql`SELECT COALESCE(MAX(sort_order), 0)::int AS max_order FROM room_types`;
     const nextOrder = (countRows[0]?.max_order ?? 0) + 1;
     const inserted = await sql`
@@ -439,9 +739,7 @@ app.put('/api/room-types/:id', requireAuth, requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     const { label, description } = req.body || {};
-    if (!label) {
-      return res.status(400).json({ error: 'El nombre del tipo es obligatorio' });
-    }
+    if (!label) return res.status(400).json({ error: 'El nombre del tipo es obligatorio' });
     const sql = getSql();
     const updated = await sql`
       UPDATE room_types
@@ -449,12 +747,9 @@ app.put('/api/room-types/:id', requireAuth, requireAdmin, async (req, res) => {
       WHERE id = ${id}
       RETURNING *
     `;
-    if (!updated[0]) {
-      return res.status(404).json({ error: 'Tipo de habitación no encontrado' });
-    }
+    if (!updated[0]) return res.status(404).json({ error: 'Tipo de habitación no encontrado' });
     await sql`
-      UPDATE rooms
-      SET category_label = ${String(label).trim()}, updated_at = NOW()
+      UPDATE rooms SET category_label = ${String(label).trim()}, updated_at = NOW()
       WHERE category = ${updated[0].slug}
     `;
     return res.json({ roomType: updated[0] });
@@ -470,9 +765,7 @@ app.delete('/api/room-types/:id', requireAuth, requireAdmin, async (req, res) =>
     const sql = getSql();
     const roomsUsing = await sql`SELECT COUNT(*)::int AS count FROM rooms WHERE category = ${id}`;
     if ((roomsUsing[0]?.count ?? 0) > 0) {
-      return res.status(400).json({
-        error: 'No puedes eliminar este tipo porque hay habitaciones asignadas a él',
-      });
+      return res.status(400).json({ error: 'No puedes eliminar este tipo porque hay habitaciones asignadas a él' });
     }
     await sql`DELETE FROM room_types WHERE id = ${id}`;
     return res.json({ success: true });
@@ -482,11 +775,23 @@ app.delete('/api/room-types/:id', requireAuth, requireAdmin, async (req, res) =>
   }
 });
 
+// --- HABITACIONES Y UNIDADES FÍSICAS (SOLO ADMIN) ---
 app.get('/api/rooms', requireAuth, requireAdmin, async (_req, res) => {
   try {
     const sql = getSql();
-    const rows = await sql`SELECT * FROM rooms ORDER BY created_at ASC`;
-    return res.json({ rooms: rows });
+    const rooms = await sql`SELECT * FROM rooms ORDER BY created_at ASC`;
+    const units = await sql`SELECT * FROM room_units ORDER BY unit_number ASC`;
+    const unitsByRoom = new Map<string, any[]>();
+    for (const u of units) {
+      const list = unitsByRoom.get(u.room_id) || [];
+      list.push(u);
+      unitsByRoom.set(u.room_id, list);
+    }
+    const enriched = rooms.map((r: any) => ({
+      ...r,
+      units: unitsByRoom.get(r.id) || [],
+    }));
+    return res.json({ rooms: enriched });
   } catch (err) {
     console.error('Get rooms error:', err);
     return res.status(500).json({ error: 'Error al cargar habitaciones' });
@@ -519,28 +824,35 @@ app.post('/api/rooms', requireAuth, requireAdmin, async (req, res) => {
         equipment, badge, images, view_type, available
       )
       VALUES (
-        ${id},
-        ${id},
-        ${String(b.title).trim()},
-        ${String(b.category)},
-        ${categoryLabel},
+        ${id}, ${id}, ${String(b.title).trim()}, ${String(b.category)}, ${categoryLabel},
         ${String(b.shortDesc || b.description || '').trim()},
         ${String(b.fullDesc || b.description || b.shortDesc || '').trim()},
-        ${String(b.capacity || `${maxGuests} Personas`)},
-        ${maxGuests},
-        ${Number(b.sizeSqm || 55)},
-        ${String(b.bedType || '1 Cama King')},
-        ${priceClp},
-        ${priceUsd},
+        ${String(b.capacity || `${maxGuests} Personas`)}, ${maxGuests},
+        ${Number(b.sizeSqm || 55)}, ${String(b.bedType || '1 Cama King')},
+        ${priceClp}, ${priceUsd},
         ${JSON.stringify(Array.isArray(b.equipment) ? b.equipment : ['Wi-Fi Starlink', 'Desayuno Campesino incluido'])}::jsonb,
-        ${b.badge ? String(b.badge) : null},
-        ${JSON.stringify(images)}::jsonb,
-        ${String(b.viewType || 'Vista al Bosque Nativo')},
-        ${b.available !== false}
+        ${b.badge ? String(b.badge) : null}, ${JSON.stringify(images)}::jsonb,
+        ${String(b.viewType || 'Vista al Bosque Nativo')}, ${b.available !== false}
       )
       RETURNING *
     `;
-    return res.status(201).json({ room: inserted[0] });
+
+    // Optional initial units count
+    const unitCount = Math.max(0, Math.min(30, Number(b.initialUnits || 0)));
+    const startNum = Math.max(1, Number(b.startNumber || 201));
+    const createdUnits: any[] = [];
+    for (let i = 0; i < unitCount; i++) {
+      const num = String(startNum + i);
+      const u = await sql`
+        INSERT INTO room_units (id, room_id, unit_number, status)
+        VALUES (${`unit-${id}-${num}`}, ${id}, ${num}, 'activa')
+        ON CONFLICT DO NOTHING
+        RETURNING *
+      `;
+      if (u[0]) createdUnits.push(u[0]);
+    }
+
+    return res.status(201).json({ room: { ...inserted[0], units: createdUnits } });
   } catch (err) {
     console.error('Create room error:', err);
     return res.status(500).json({ error: 'Error al crear habitación' });
@@ -554,9 +866,7 @@ app.put('/api/rooms/:id', requireAuth, requireAdmin, async (req, res) => {
     const sql = getSql();
     const existingRows = await sql`SELECT * FROM rooms WHERE id = ${id} LIMIT 1`;
     const existing = existingRows[0];
-    if (!existing) {
-      return res.status(404).json({ error: 'Habitación no encontrada' });
-    }
+    if (!existing) return res.status(404).json({ error: 'Habitación no encontrada' });
 
     const nextCategory = b.category ? String(b.category) : existing.category;
     const typeRows = await sql`SELECT label FROM room_types WHERE slug = ${nextCategory} LIMIT 1`;
@@ -596,7 +906,8 @@ app.put('/api/rooms/:id', requireAuth, requireAdmin, async (req, res) => {
       WHERE id = ${id}
       RETURNING *
     `;
-    return res.json({ room: updated[0] });
+    const units = await sql`SELECT * FROM room_units WHERE room_id = ${id} ORDER BY unit_number ASC`;
+    return res.json({ room: { ...updated[0], units } });
   } catch (err) {
     console.error('Update room error:', err);
     return res.status(500).json({ error: 'Error al actualizar habitación' });
@@ -607,6 +918,7 @@ app.delete('/api/rooms/:id', requireAuth, requireAdmin, async (req, res) => {
   try {
     const { id } = req.params;
     const sql = getSql();
+    await sql`DELETE FROM room_units WHERE room_id = ${id}`;
     await sql`DELETE FROM rooms WHERE id = ${id}`;
     return res.json({ success: true });
   } catch (err) {
@@ -615,6 +927,162 @@ app.delete('/api/rooms/:id', requireAuth, requireAdmin, async (req, res) => {
   }
 });
 
+app.post('/api/rooms/:id/units/bulk', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const count = Math.max(1, Math.min(30, Number(req.body?.count || 1)));
+    const startNumber = Math.max(1, Number(req.body?.startNumber || 101));
+    const sql = getSql();
+    const created: any[] = [];
+    for (let i = 0; i < count; i++) {
+      const num = String(startNumber + i);
+      const u = await sql`
+        INSERT INTO room_units (id, room_id, unit_number, status)
+        VALUES (${`unit-${id}-${num}-${Date.now().toString(36).slice(-3)}`}, ${id}, ${num}, 'activa')
+        ON CONFLICT (room_id, unit_number) DO NOTHING
+        RETURNING *
+      `;
+      if (u[0]) created.push(u[0]);
+    }
+    const allUnits = await sql`SELECT * FROM room_units WHERE room_id = ${id} ORDER BY unit_number ASC`;
+    return res.status(201).json({ created, units: allUnits });
+  } catch (err) {
+    console.error('Bulk units error:', err);
+    return res.status(500).json({ error: 'Error al generar unidades' });
+  }
+});
+
+app.post('/api/rooms/:id/units', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const unitNumber = String(req.body?.unitNumber || '').trim();
+    if (!unitNumber) return res.status(400).json({ error: 'El número de habitación es obligatorio' });
+    const sql = getSql();
+    const inserted = await sql`
+      INSERT INTO room_units (id, room_id, unit_number, status)
+      VALUES (${`unit-${id}-${slugify(unitNumber)}-${Date.now().toString(36).slice(-3)}`}, ${id}, ${unitNumber}, 'activa')
+      RETURNING *
+    `;
+    return res.status(201).json({ unit: inserted[0] });
+  } catch (err: any) {
+    if (String(err?.message || '').includes('duplicate')) {
+      return res.status(409).json({ error: 'Ese número ya existe en esta habitación' });
+    }
+    console.error('Create unit error:', err);
+    return res.status(500).json({ error: 'Error al crear unidad' });
+  }
+});
+
+app.patch('/api/units/:unitId', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const { unitId } = req.params;
+    const { unitNumber, status } = req.body || {};
+    const sql = getSql();
+    const existing = await sql`SELECT * FROM room_units WHERE id = ${unitId} LIMIT 1`;
+    if (!existing[0]) return res.status(404).json({ error: 'Unidad no encontrada' });
+
+    const nextStatus = status === 'fuera_servicio' ? 'fuera_servicio' : status === 'activa' ? 'activa' : existing[0].status;
+    const nextNum = unitNumber !== undefined ? String(unitNumber).trim() : existing[0].unit_number;
+
+    const updated = await sql`
+      UPDATE room_units
+      SET unit_number = ${nextNum}, status = ${nextStatus}
+      WHERE id = ${unitId}
+      RETURNING *
+    `;
+    return res.json({ unit: updated[0] });
+  } catch (err) {
+    console.error('Update unit error:', err);
+    return res.status(500).json({ error: 'Error al actualizar unidad' });
+  }
+});
+
+app.delete('/api/units/:unitId', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const { unitId } = req.params;
+    const sql = getSql();
+    const occupied = await sql`SELECT id FROM bookings WHERE unit_id = ${unitId} AND status = 'hospedado' LIMIT 1`;
+    if (occupied[0]) {
+      return res.status(400).json({ error: 'No puedes eliminar una unidad con huésped hospedado' });
+    }
+    await sql`DELETE FROM room_units WHERE id = ${unitId}`;
+    return res.json({ success: true });
+  } catch (err) {
+    console.error('Delete unit error:', err);
+    return res.status(500).json({ error: 'Error al eliminar unidad' });
+  }
+});
+
+// --- CATÁLOGO DE SERVICIOS / CONSUMOS (SOLO ADMIN) ---
+app.get('/api/services', requireAuth, requireAdmin, async (_req, res) => {
+  try {
+    const sql = getSql();
+    const services = await sql`SELECT * FROM service_catalog ORDER BY category ASC, name ASC`;
+    return res.json({ services });
+  } catch (err) {
+    console.error('Get services error:', err);
+    return res.status(500).json({ error: 'Error al cargar catálogo de servicios' });
+  }
+});
+
+app.post('/api/services', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const { name, category, priceClp } = req.body || {};
+    if (!name || priceClp === undefined) {
+      return res.status(400).json({ error: 'Nombre y precio son obligatorios' });
+    }
+    const sql = getSql();
+    const id = `srv-${slugify(String(name)).slice(0, 20)}-${Date.now().toString(36).slice(-4)}`;
+    const inserted = await sql`
+      INSERT INTO service_catalog (id, name, category, price_clp, active)
+      VALUES (${id}, ${String(name).trim()}, ${String(category || 'extra')}, ${Math.max(0, Number(priceClp))}, TRUE)
+      RETURNING *
+    `;
+    return res.status(201).json({ service: inserted[0] });
+  } catch (err) {
+    console.error('Create service error:', err);
+    return res.status(500).json({ error: 'Error al crear servicio' });
+  }
+});
+
+app.put('/api/services/:id', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, category, priceClp, active } = req.body || {};
+    const sql = getSql();
+    const existing = await sql`SELECT * FROM service_catalog WHERE id = ${id} LIMIT 1`;
+    if (!existing[0]) return res.status(404).json({ error: 'Servicio no encontrado' });
+
+    const updated = await sql`
+      UPDATE service_catalog
+      SET
+        name = ${name !== undefined ? String(name).trim() : existing[0].name},
+        category = ${category !== undefined ? String(category) : existing[0].category},
+        price_clp = ${priceClp !== undefined ? Math.max(0, Number(priceClp)) : existing[0].price_clp},
+        active = ${active !== undefined ? Boolean(active) : existing[0].active}
+      WHERE id = ${id}
+      RETURNING *
+    `;
+    return res.json({ service: updated[0] });
+  } catch (err) {
+    console.error('Update service error:', err);
+    return res.status(500).json({ error: 'Error al actualizar servicio' });
+  }
+});
+
+app.delete('/api/services/:id', requireAuth, requireAdmin, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const sql = getSql();
+    await sql`DELETE FROM service_catalog WHERE id = ${id}`;
+    return res.json({ success: true });
+  } catch (err) {
+    console.error('Delete service error:', err);
+    return res.status(500).json({ error: 'Error al eliminar servicio' });
+  }
+});
+
+// --- RECEPCIONISTAS (SOLO ADMIN) ---
 app.get('/api/receptionists', requireAuth, requireAdmin, async (_req, res) => {
   try {
     const sql = getSql();
@@ -643,9 +1111,7 @@ app.post('/api/receptionists', requireAuth, requireAdmin, async (req, res) => {
     const existing = await sql`
       SELECT id FROM admin_users WHERE LOWER(email) = LOWER(${String(email).trim()}) LIMIT 1
     `;
-    if (existing[0]) {
-      return res.status(409).json({ error: 'Ya existe un usuario con ese correo' });
-    }
+    if (existing[0]) return res.status(409).json({ error: 'Ya existe un usuario con ese correo' });
     const id = `usr-rec-${Date.now().toString(36)}`;
     const hash = hashPassword(String(password));
     const inserted = await sql`
@@ -669,13 +1135,10 @@ app.put('/api/receptionists/:id', requireAuth, requireAdmin, async (req, res) =>
       SELECT * FROM admin_users WHERE id = ${id} AND role = 'receptionist' LIMIT 1
     `;
     const existing = existingRows[0];
-    if (!existing) {
-      return res.status(404).json({ error: 'Recepcionista no encontrado' });
-    }
+    if (!existing) return res.status(404).json({ error: 'Recepcionista no encontrado' });
+
     const nextPasswordHash =
-      password && String(password).length >= 6
-        ? hashPassword(String(password))
-        : existing.password_hash;
+      password && String(password).length >= 6 ? hashPassword(String(password)) : existing.password_hash;
 
     const updated = await sql`
       UPDATE admin_users

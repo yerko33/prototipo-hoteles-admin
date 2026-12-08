@@ -3,33 +3,47 @@ import {
   BedDouble,
   CalendarCheck,
   CheckCircle2,
+  ClipboardList,
+  Coffee,
+  DoorOpen,
   Edit3,
   KeyRound,
   Layers,
   LogOut,
   Plus,
+  Receipt,
   RefreshCw,
   Search,
+  Settings2,
   Shield,
   Trash2,
+  Upload,
   UserCheck,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
-import { AdminUser, BookingItem, RoomItem, RoomTypeItem } from './types';
+import {
+  AdminUser,
+  BookingChargeItem,
+  BookingItem,
+  RoomItem,
+  RoomTypeItem,
+  RoomUnitItem,
+  ServiceCatalogItem,
+} from './types';
+import { optimizeImageFile } from './utils/imageOptimizer';
 
-type TabKey = 'reservas' | 'habitaciones' | 'tipos' | 'recepcionistas' | 'cuenta';
+type TabKey =
+  | 'recepcion'
+  | 'reservas'
+  | 'habitaciones'
+  | 'tipos'
+  | 'servicios'
+  | 'recepcionistas'
+  | 'cuenta';
 
-const HOTEL_IMAGE_PRESETS = [
-  { label: 'Suite Bosque Interior', url: 'https://prototipo-hoteles.vercel.app/images/about_cabin_interior.jpg' },
-  { label: 'Tina Exenta Suite', url: 'https://prototipo-hoteles.vercel.app/images/suite_freestanding_tub.jpg' },
-  { label: 'Cabaña Alpina', url: 'https://prototipo-hoteles.vercel.app/images/promo_video_banner.jpg' },
-  { label: 'Valle Fluvial', url: 'https://prototipo-hoteles.vercel.app/images/misty_river_valley.jpg' },
-  { label: 'Salón Refugio Familiar', url: 'https://prototipo-hoteles.vercel.app/images/family_lodge_living.jpg' },
-  { label: 'Lodge Jacuzzi Nocturno', url: 'https://prototipo-hoteles.vercel.app/images/lodge_jacuzzi_night.jpg' },
-  { label: 'Hot Tub Ciprés', url: 'https://prototipo-hoteles.vercel.app/images/about_hot_tub_detail.jpg' },
-  { label: 'Santuario Exterior', url: 'https://prototipo-hoteles.vercel.app/images/hero_resort_sanctuary.jpg' },
-];
+const DEFAULT_FALLBACK_IMAGE = 'https://prototipo-hoteles.vercel.app/images/about_cabin_interior.jpg';
 
 async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, {
@@ -49,27 +63,43 @@ async function apiFetch<T>(url: string, options?: RequestInit): Promise<T> {
 export default function App() {
   const [user, setUser] = useState<AdminUser | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
-  const [activeTab, setActiveTab] = useState<TabKey>('reservas');
+  const [activeTab, setActiveTab] = useState<TabKey>('habitaciones');
   const [toast, setToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Login state
+  // Login
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
   const [loginError, setLoginError] = useState('');
 
-  // Data state
+  // Shared Data
   const [bookings, setBookings] = useState<BookingItem[]>([]);
   const [rooms, setRooms] = useState<RoomItem[]>([]);
   const [roomTypes, setRoomTypes] = useState<RoomTypeItem[]>([]);
+  const [services, setServices] = useState<ServiceCatalogItem[]>([]);
   const [receptionists, setReceptionists] = useState<AdminUser[]>([]);
   const [loadingData, setLoadingData] = useState(false);
 
-  // Filters
+  // Receptionist state
+  const [deskSubTab, setDeskSubTab] = useState<'llegadas' | 'hospedados' | 'completadas'>('llegadas');
   const [bookingSearch, setBookingSearch] = useState('');
   const [bookingStatusFilter, setBookingStatusFilter] = useState('todas');
 
-  // Modals
+  // Check-in modal
+  const [checkInBooking, setCheckInBooking] = useState<BookingItem | null>(null);
+  const [availableUnits, setAvailableUnits] = useState<RoomUnitItem[]>([]);
+  const [selectedUnitId, setSelectedUnitId] = useState('');
+  const [unitsLoading, setUnitsLoading] = useState(false);
+
+  // Folio modal
+  const [folioBooking, setFolioBooking] = useState<BookingItem | null>(null);
+  const [folioCharges, setFolioCharges] = useState<BookingChargeItem[]>([]);
+  const [folioServices, setFolioServices] = useState<ServiceCatalogItem[]>([]);
+  const [folioTotals, setFolioTotals] = useState({ chargesTotalClp: 0, grandTotalClp: 0 });
+  const [selectedServiceId, setSelectedServiceId] = useState('');
+  const [chargeQty, setChargeQty] = useState(1);
+
+  // Admin: Room Modal & Desktop Image Upload
   const [roomModalOpen, setRoomModalOpen] = useState(false);
   const [editingRoom, setEditingRoom] = useState<RoomItem | null>(null);
   const [roomForm, setRoomForm] = useState({
@@ -78,19 +108,41 @@ export default function App() {
     maxGuests: 2,
     priceClp: 240000,
     shortDesc: '',
-    imageUrl: HOTEL_IMAGE_PRESETS[0].url,
+    imageUrl: '',
     available: true,
+    initialUnits: 2,
+    startNumber: 201,
   });
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [uploadStats, setUploadStats] = useState('');
 
+  // Admin: Units Modal
+  const [unitsModalRoom, setUnitsModalRoom] = useState<RoomItem | null>(null);
+  const [bulkUnitsCount, setBulkUnitsCount] = useState(2);
+  const [bulkStartNumber, setBulkStartNumber] = useState(101);
+  const [singleUnitNumber, setSingleUnitNumber] = useState('');
+
+  // Admin: Room Type Modal
   const [typeModalOpen, setTypeModalOpen] = useState(false);
   const [editingType, setEditingType] = useState<RoomTypeItem | null>(null);
   const [typeForm, setTypeForm] = useState({ label: '', slug: '', description: '' });
 
+  // Admin: Service Catalog Modal
+  const [serviceModalOpen, setServiceModalOpen] = useState(false);
+  const [editingService, setEditingService] = useState<ServiceCatalogItem | null>(null);
+  const [serviceForm, setServiceForm] = useState({
+    name: '',
+    category: 'comida',
+    priceClp: 15000,
+    active: true,
+  });
+
+  // Admin: Receptionists Modal
   const [recModalOpen, setRecModalOpen] = useState(false);
   const [editingRec, setEditingRec] = useState<AdminUser | null>(null);
   const [recForm, setRecForm] = useState({ name: '', email: '', password: '', active: true });
 
-  // Account password form
+  // Account Password
   const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
   const [pwSaving, setPwSaving] = useState(false);
 
@@ -101,7 +153,10 @@ export default function App() {
 
   useEffect(() => {
     apiFetch<{ user: AdminUser }>('/api/auth/me')
-      .then((d) => setUser(d.user))
+      .then((d) => {
+        setUser(d.user);
+        setActiveTab(d.user.role === 'admin' ? 'habitaciones' : 'recepcion');
+      })
       .catch(() => setUser(null))
       .finally(() => setAuthChecked(true));
   }, []);
@@ -109,18 +164,20 @@ export default function App() {
   const loadWorkspaceData = async (currentUser: AdminUser) => {
     setLoadingData(true);
     try {
-      const bookingsRes = await apiFetch<{ bookings: BookingItem[] }>('/api/bookings');
-      setBookings(bookingsRes.bookings);
-
       if (currentUser.role === 'admin') {
-        const [roomsRes, typesRes, recsRes] = await Promise.all([
+        const [roomsRes, typesRes, srvRes, recsRes] = await Promise.all([
           apiFetch<{ rooms: RoomItem[] }>('/api/rooms'),
           apiFetch<{ roomTypes: RoomTypeItem[] }>('/api/room-types'),
+          apiFetch<{ services: ServiceCatalogItem[] }>('/api/services'),
           apiFetch<{ receptionists: AdminUser[] }>('/api/receptionists'),
         ]);
         setRooms(roomsRes.rooms);
         setRoomTypes(typesRes.roomTypes);
+        setServices(srvRes.services);
         setReceptionists(recsRes.receptionists);
+      } else {
+        const bookingsRes = await apiFetch<{ bookings: BookingItem[] }>('/api/bookings');
+        setBookings(bookingsRes.bookings);
       }
     } catch (err: any) {
       showToast('err', err.message || 'Error al cargar datos');
@@ -131,9 +188,6 @@ export default function App() {
 
   useEffect(() => {
     if (user) {
-      if (user.role !== 'admin' && ['habitaciones', 'tipos', 'recepcionistas'].includes(activeTab)) {
-        setActiveTab('reservas');
-      }
       loadWorkspaceData(user);
     }
   }, [user]);
@@ -148,7 +202,7 @@ export default function App() {
         body: JSON.stringify({ email: loginEmail, password: loginPassword }),
       });
       setUser(data.user);
-      setActiveTab('reservas');
+      setActiveTab(data.user.role === 'admin' ? 'habitaciones' : 'recepcion');
     } catch (err: any) {
       setLoginError(err.message || 'No se pudo iniciar sesión');
     } finally {
@@ -162,8 +216,23 @@ export default function App() {
     setBookings([]);
     setRooms([]);
     setRoomTypes([]);
+    setServices([]);
     setReceptionists([]);
   };
+
+  // --- RECEPTIONIST: ARRIVALS, CHECK-IN, FOLIO & CHECK-OUT ---
+  const arrivalsBookings = useMemo(
+    () => bookings.filter((b) => ['confirmada', 'pendiente'].includes((b.status || '').toLowerCase())),
+    [bookings]
+  );
+  const inHouseBookings = useMemo(
+    () => bookings.filter((b) => (b.status || '').toLowerCase() === 'hospedado'),
+    [bookings]
+  );
+  const completedBookings = useMemo(
+    () => bookings.filter((b) => (b.status || '').toLowerCase() === 'completada'),
+    [bookings]
+  );
 
   const filteredBookings = useMemo(() => {
     return bookings.filter((b) => {
@@ -175,10 +244,118 @@ export default function App() {
         b.booking_code.toLowerCase().includes(q) ||
         b.guest_name.toLowerCase().includes(q) ||
         b.guest_email.toLowerCase().includes(q) ||
-        b.room_title.toLowerCase().includes(q);
+        b.room_title.toLowerCase().includes(q) ||
+        (b.unit_number || '').toLowerCase().includes(q);
       return matchesStatus && matchesSearch;
     });
   }, [bookings, bookingSearch, bookingStatusFilter]);
+
+  const openCheckInModal = async (booking: BookingItem) => {
+    setCheckInBooking(booking);
+    setUnitsLoading(true);
+    setSelectedUnitId('');
+    try {
+      const res = await apiFetch<{ units: RoomUnitItem[] }>(
+        `/api/bookings/${booking.id}/available-units`
+      );
+      setAvailableUnits(res.units);
+      if (res.units[0]) setSelectedUnitId(res.units[0].id);
+    } catch (err: any) {
+      showToast('err', err.message);
+    } finally {
+      setUnitsLoading(false);
+    }
+  };
+
+  const handleConfirmCheckIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!checkInBooking || !selectedUnitId) return;
+    try {
+      const res = await apiFetch<{ booking: BookingItem }>(
+        `/api/bookings/${checkInBooking.id}/checkin`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ unitId: selectedUnitId }),
+        }
+      );
+      setBookings((prev) => prev.map((b) => (b.id === checkInBooking.id ? res.booking : b)));
+      setCheckInBooking(null);
+      setDeskSubTab('hospedados');
+      showToast('ok', `Check-in realizado en habitación N° ${res.booking.unit_number}`);
+    } catch (err: any) {
+      showToast('err', err.message);
+    }
+  };
+
+  const openFolioModal = async (booking: BookingItem) => {
+    setFolioBooking(booking);
+    try {
+      const res = await apiFetch<{
+        booking: BookingItem;
+        charges: BookingChargeItem[];
+        services: ServiceCatalogItem[];
+        chargesTotalClp: number;
+        grandTotalClp: number;
+      }>(`/api/bookings/${booking.id}/folio`);
+      setFolioCharges(res.charges);
+      setFolioServices(res.services);
+      setFolioTotals({
+        chargesTotalClp: res.chargesTotalClp,
+        grandTotalClp: res.grandTotalClp,
+      });
+      setSelectedServiceId(res.services[0]?.id || '');
+      setChargeQty(1);
+    } catch (err: any) {
+      showToast('err', err.message);
+    }
+  };
+
+  const handleAddCharge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!folioBooking || !selectedServiceId) return;
+    try {
+      await apiFetch(`/api/bookings/${folioBooking.id}/charges`, {
+        method: 'POST',
+        body: JSON.stringify({ serviceId: selectedServiceId, quantity: chargeQty }),
+      });
+      await openFolioModal(folioBooking);
+      if (user) loadWorkspaceData(user);
+      showToast('ok', 'Consumo registrado en el folio');
+    } catch (err: any) {
+      showToast('err', err.message);
+    }
+  };
+
+  const handleDeleteCharge = async (chargeId: string) => {
+    if (!folioBooking) return;
+    try {
+      await apiFetch(`/api/bookings/${folioBooking.id}/charges/${chargeId}`, {
+        method: 'DELETE',
+      });
+      await openFolioModal(folioBooking);
+      if (user) loadWorkspaceData(user);
+      showToast('ok', 'Consumo eliminado');
+    } catch (err: any) {
+      showToast('err', err.message);
+    }
+  };
+
+  const handleCheckOut = async (booking: BookingItem) => {
+    if (!window.confirm(`¿Confirmar Check-Out de ${booking.guest_name} (Hab. ${booking.unit_number})?`)) {
+      return;
+    }
+    try {
+      const res = await apiFetch<{ booking: BookingItem }>(
+        `/api/bookings/${booking.id}/checkout`,
+        { method: 'POST' }
+      );
+      setBookings((prev) => prev.map((b) => (b.id === booking.id ? res.booking : b)));
+      setFolioBooking(null);
+      showToast('ok', `Check-out completado. Habitación ${booking.unit_number} liberada.`);
+    } catch (err: any) {
+      showToast('err', err.message);
+    }
+  };
 
   const handleBookingStatus = async (id: string, status: string) => {
     try {
@@ -193,37 +370,74 @@ export default function App() {
     }
   };
 
-  // Rooms CRUD
+  // --- ADMIN: DESKTOP IMAGE UPLOAD + ROOMS CRUD ---
+  const handleDesktopImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingImage(true);
+    setUploadStats('');
+    try {
+      const optimized = await optimizeImageFile(file, 1400, 0.82);
+      const res = await apiFetch<{ url: string }>('/api/upload', {
+        method: 'POST',
+        body: JSON.stringify({
+          filename: file.name,
+          contentType: optimized.contentType,
+          dataBase64: optimized.dataBase64,
+        }),
+      });
+      setRoomForm((prev) => ({ ...prev, imageUrl: res.url }));
+      const origKb = Math.round(optimized.originalBytes / 1024);
+      const optKb = Math.round(optimized.optimizedBytes / 1024);
+      setUploadStats(`Optimizada: ${origKb} KB → ${optKb} KB (${optimized.contentType.split('/')[1].toUpperCase()})`);
+      showToast('ok', 'Imagen optimizada y subida correctamente');
+    } catch (err: any) {
+      showToast('err', err.message || 'Error al subir imagen');
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
   const openCreateRoom = () => {
     setEditingRoom(null);
+    setUploadStats('');
     setRoomForm({
       title: '',
       category: roomTypes[0]?.slug || 'suite',
       maxGuests: 2,
       priceClp: 220000,
       shortDesc: '',
-      imageUrl: HOTEL_IMAGE_PRESETS[0].url,
+      imageUrl: '',
       available: true,
+      initialUnits: 2,
+      startNumber: 201,
     });
     setRoomModalOpen(true);
   };
 
   const openEditRoom = (room: RoomItem) => {
     setEditingRoom(room);
+    setUploadStats('');
     setRoomForm({
       title: room.title,
       category: room.category,
       maxGuests: room.max_guests,
       priceClp: room.price_clp,
       shortDesc: room.short_desc,
-      imageUrl: room.images?.[0] || HOTEL_IMAGE_PRESETS[0].url,
+      imageUrl: room.images?.[0] || DEFAULT_FALLBACK_IMAGE,
       available: room.available,
+      initialUnits: room.units?.length || 0,
+      startNumber: 101,
     });
     setRoomModalOpen(true);
   };
 
   const handleSaveRoom = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!roomForm.imageUrl) {
+      showToast('err', 'Debes cargar una imagen desde tu computador');
+      return;
+    }
     try {
       if (editingRoom) {
         const res = await apiFetch<{ room: RoomItem }>(`/api/rooms/${editingRoom.id}`, {
@@ -238,7 +452,7 @@ export default function App() {
           body: JSON.stringify(roomForm),
         });
         setRooms((prev) => [...prev, res.room]);
-        showToast('ok', 'Habitación creada');
+        showToast('ok', 'Habitación creada con sus unidades');
       }
       setRoomModalOpen(false);
     } catch (err: any) {
@@ -247,7 +461,7 @@ export default function App() {
   };
 
   const handleDeleteRoom = async (room: RoomItem) => {
-    if (!window.confirm(`¿Eliminar la habitación "${room.title}"?`)) return;
+    if (!window.confirm(`¿Eliminar la habitación "${room.title}" y todas sus unidades?`)) return;
     try {
       await apiFetch(`/api/rooms/${room.id}`, { method: 'DELETE' });
       setRooms((prev) => prev.filter((r) => r.id !== room.id));
@@ -257,7 +471,85 @@ export default function App() {
     }
   };
 
-  // Room Types CRUD
+  // --- ADMIN: PHYSICAL UNITS ---
+  const openUnitsModal = (room: RoomItem) => {
+    setUnitsModalRoom(room);
+    setBulkUnitsCount(2);
+    setBulkStartNumber(101);
+    setSingleUnitNumber('');
+  };
+
+  const syncRoomUnits = (roomId: string, units: RoomUnitItem[]) => {
+    setRooms((prev) => prev.map((r) => (r.id === roomId ? { ...r, units } : r)));
+    setUnitsModalRoom((prev) => (prev && prev.id === roomId ? { ...prev, units } : prev));
+  };
+
+  const handleBulkAddUnits = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unitsModalRoom) return;
+    try {
+      const res = await apiFetch<{ units: RoomUnitItem[] }>(
+        `/api/rooms/${unitsModalRoom.id}/units/bulk`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ count: bulkUnitsCount, startNumber: bulkStartNumber }),
+        }
+      );
+      syncRoomUnits(unitsModalRoom.id, res.units);
+      showToast('ok', 'Unidades generadas');
+    } catch (err: any) {
+      showToast('err', err.message);
+    }
+  };
+
+  const handleAddSingleUnit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unitsModalRoom || !singleUnitNumber.trim()) return;
+    try {
+      const res = await apiFetch<{ unit: RoomUnitItem }>(
+        `/api/rooms/${unitsModalRoom.id}/units`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ unitNumber: singleUnitNumber }),
+        }
+      );
+      const next = [...(unitsModalRoom.units || []), res.unit];
+      syncRoomUnits(unitsModalRoom.id, next);
+      setSingleUnitNumber('');
+      showToast('ok', `Habitación ${res.unit.unit_number} agregada`);
+    } catch (err: any) {
+      showToast('err', err.message);
+    }
+  };
+
+  const handleToggleUnitStatus = async (unit: RoomUnitItem) => {
+    if (!unitsModalRoom) return;
+    const nextStatus = unit.status === 'activa' ? 'fuera_servicio' : 'activa';
+    try {
+      const res = await apiFetch<{ unit: RoomUnitItem }>(`/api/units/${unit.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const next = (unitsModalRoom.units || []).map((u) => (u.id === unit.id ? res.unit : u));
+      syncRoomUnits(unitsModalRoom.id, next);
+    } catch (err: any) {
+      showToast('err', err.message);
+    }
+  };
+
+  const handleDeleteUnit = async (unit: RoomUnitItem) => {
+    if (!unitsModalRoom) return;
+    try {
+      await apiFetch(`/api/units/${unit.id}`, { method: 'DELETE' });
+      const next = (unitsModalRoom.units || []).filter((u) => u.id !== unit.id);
+      syncRoomUnits(unitsModalRoom.id, next);
+      showToast('ok', `Unidad ${unit.unit_number} eliminada`);
+    } catch (err: any) {
+      showToast('err', err.message);
+    }
+  };
+
+  // --- ADMIN: ROOM TYPES ---
   const openCreateType = () => {
     setEditingType(null);
     setTypeForm({ label: '', slug: '', description: '' });
@@ -306,7 +598,63 @@ export default function App() {
     }
   };
 
-  // Receptionists CRUD
+  // --- ADMIN: SERVICES CATALOG ---
+  const openCreateService = () => {
+    setEditingService(null);
+    setServiceForm({ name: '', category: 'comida', priceClp: 15000, active: true });
+    setServiceModalOpen(true);
+  };
+
+  const openEditService = (srv: ServiceCatalogItem) => {
+    setEditingService(srv);
+    setServiceForm({
+      name: srv.name,
+      category: srv.category,
+      priceClp: srv.price_clp,
+      active: srv.active,
+    });
+    setServiceModalOpen(true);
+  };
+
+  const handleSaveService = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      if (editingService) {
+        const res = await apiFetch<{ service: ServiceCatalogItem }>(
+          `/api/services/${editingService.id}`,
+          {
+            method: 'PUT',
+            body: JSON.stringify(serviceForm),
+          }
+        );
+        setServices((prev) => prev.map((s) => (s.id === editingService.id ? res.service : s)));
+        showToast('ok', 'Servicio actualizado');
+      } else {
+        const res = await apiFetch<{ service: ServiceCatalogItem }>('/api/services', {
+          method: 'POST',
+          body: JSON.stringify(serviceForm),
+        });
+        setServices((prev) => [...prev, res.service]);
+        showToast('ok', 'Servicio agregado al catálogo');
+      }
+      setServiceModalOpen(false);
+    } catch (err: any) {
+      showToast('err', err.message);
+    }
+  };
+
+  const handleDeleteService = async (srv: ServiceCatalogItem) => {
+    if (!window.confirm(`¿Eliminar el servicio "${srv.name}"?`)) return;
+    try {
+      await apiFetch(`/api/services/${srv.id}`, { method: 'DELETE' });
+      setServices((prev) => prev.filter((s) => s.id !== srv.id));
+      showToast('ok', 'Servicio eliminado');
+    } catch (err: any) {
+      showToast('err', err.message);
+    }
+  };
+
+  // --- ADMIN: RECEPTIONISTS ---
   const openCreateRec = () => {
     setEditingRec(null);
     setRecForm({ name: '', email: '', password: '', active: true });
@@ -323,10 +671,13 @@ export default function App() {
     e.preventDefault();
     try {
       if (editingRec) {
-        const res = await apiFetch<{ receptionist: AdminUser }>(`/api/receptionists/${editingRec.id}`, {
-          method: 'PUT',
-          body: JSON.stringify(recForm),
-        });
+        const res = await apiFetch<{ receptionist: AdminUser }>(
+          `/api/receptionists/${editingRec.id}`,
+          {
+            method: 'PUT',
+            body: JSON.stringify(recForm),
+          }
+        );
         setReceptionists((prev) => prev.map((r) => (r.id === editingRec.id ? res.receptionist : r)));
         showToast('ok', 'Recepcionista actualizado');
       } else {
@@ -354,7 +705,6 @@ export default function App() {
     }
   };
 
-  // Change own password
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (pwForm.newPassword !== pwForm.confirmPassword) {
@@ -478,17 +828,23 @@ export default function App() {
   }
 
   const isAdmin = user.role === 'admin';
-  const navItems: { key: TabKey; label: string; icon: React.ReactNode; adminOnly?: boolean }[] = [
-    { key: 'reservas', label: 'Reservas', icon: <CalendarCheck className="w-4 h-4" /> },
-    { key: 'habitaciones', label: 'Habitaciones', icon: <BedDouble className="w-4 h-4" />, adminOnly: true },
-    { key: 'tipos', label: 'Tipos de Habitación', icon: <Layers className="w-4 h-4" />, adminOnly: true },
-    { key: 'recepcionistas', label: 'Recepcionistas', icon: <Users className="w-4 h-4" />, adminOnly: true },
-    { key: 'cuenta', label: 'Mi Cuenta', icon: <KeyRound className="w-4 h-4" /> },
+  const navItems: {
+    key: TabKey;
+    label: string;
+    icon: React.ReactNode;
+    role: 'admin' | 'receptionist' | 'both';
+  }[] = [
+    { key: 'recepcion', label: 'Llegadas y Huéspedes', icon: <DoorOpen className="w-4 h-4" />, role: 'receptionist' },
+    { key: 'reservas', label: 'Todas las Reservas', icon: <CalendarCheck className="w-4 h-4" />, role: 'receptionist' },
+    { key: 'habitaciones', label: 'Habitaciones', icon: <BedDouble className="w-4 h-4" />, role: 'admin' },
+    { key: 'tipos', label: 'Tipos de Habitación', icon: <Layers className="w-4 h-4" />, role: 'admin' },
+    { key: 'servicios', label: 'Catálogo Servicios', icon: <Coffee className="w-4 h-4" />, role: 'admin' },
+    { key: 'recepcionistas', label: 'Recepcionistas', icon: <Users className="w-4 h-4" />, role: 'admin' },
+    { key: 'cuenta', label: 'Mi Cuenta', icon: <KeyRound className="w-4 h-4" />, role: 'both' },
   ];
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-[#faf7f2] text-[#2f4137]">
-      {/* Sidebar */}
       <aside className="w-full lg:w-68 bg-[#2f4137] text-white flex flex-col justify-between shrink-0 border-r border-[#d39364]/25">
         <div>
           <div className="p-6 border-b border-[#faf7f2]/15">
@@ -500,7 +856,7 @@ export default function App() {
 
           <nav className="p-4 space-y-1.5">
             {navItems
-              .filter((item) => !item.adminOnly || isAdmin)
+              .filter((item) => item.role === 'both' || item.role === user.role)
               .map((item) => {
                 const active = activeTab === item.key;
                 return (
@@ -546,7 +902,6 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Main Content */}
       <main className="flex-1 p-6 lg:p-10 max-w-[1300px] w-full space-y-6">
         {toast && (
           <div
@@ -561,14 +916,210 @@ export default function App() {
           </div>
         )}
 
-        {/* TAB: RESERVAS */}
-        {activeTab === 'reservas' && (
+        {/* RECEPCIONISTA: LLEGADAS, CHECK-IN, HOSPEDADOS & CONSUMOS */}
+        {activeTab === 'recepcion' && !isAdmin && (
           <section className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#2f4137]/15 pb-4">
               <div>
-                <h2 className="font-serif text-3xl text-[#2f4137]">Reservas Ingresadas</h2>
+                <h2 className="font-serif text-3xl text-[#2f4137]">Llegadas, Check-In y Estadías</h2>
                 <p className="text-sm text-[#5a7666]">
-                  Visualiza y gestiona las reservas directas enviadas desde el sitio público.
+                  Asigna el número de habitación al llegar y registra consumos en el folio del huésped.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => user && loadWorkspaceData(user)}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-white border border-[#2f4137]/20 text-xs uppercase tracking-widest hover:border-[#d39364] cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingData ? 'animate-spin' : ''}`} />
+                Actualizar
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-2 border-b border-[#2f4137]/15 pb-3">
+              {[
+                { key: 'llegadas' as const, label: `Por Llegar (${arrivalsBookings.length})` },
+                { key: 'hospedados' as const, label: `Hospedados (${inHouseBookings.length})` },
+                { key: 'completadas' as const, label: `Check-Out Completado (${completedBookings.length})` },
+              ].map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setDeskSubTab(t.key)}
+                  className={`px-4 py-2 text-xs uppercase tracking-widest border cursor-pointer transition-colors ${
+                    deskSubTab === t.key
+                      ? 'bg-[#2f4137] text-white border-[#2f4137]'
+                      : 'bg-white text-[#2f4137] border-[#2f4137]/20 hover:border-[#d39364]'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {deskSubTab === 'llegadas' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {arrivalsBookings.map((b) => (
+                  <div
+                    key={b.id}
+                    className="bg-white border border-[#2f4137]/15 p-5 flex flex-col justify-between gap-4 shadow-sm"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="font-mono text-xs font-semibold text-[#d39364]">
+                          {b.booking_code}
+                        </span>
+                        <span className="px-2.5 py-0.5 text-[10px] uppercase tracking-widest bg-[#f7eee3] text-[#2f4137]">
+                          {b.status}
+                        </span>
+                      </div>
+                      <h3 className="font-serif text-2xl text-[#2f4137]">{b.guest_name}</h3>
+                      <p className="text-sm font-medium text-[#2f4137]">{b.room_title}</p>
+                      <p className="text-xs text-[#5a7666]">
+                        {b.check_in} → {b.check_out} ({b.nights} noches) · {b.guests} huéspedes
+                      </p>
+                      <p className="text-xs text-[#5a7666]">
+                        {b.guest_email} {b.guest_phone ? `· ${b.guest_phone}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center justify-between pt-3 border-t border-[#2f4137]/10">
+                      <span className="font-semibold text-sm tabular-nums">
+                        Estadía: ${Number(b.total_clp || 0).toLocaleString('es-CL')} CLP
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => openCheckInModal(b)}
+                        className="inline-flex items-center gap-2 px-4 py-2 bg-[#d39364] hover:bg-[#b57647] text-white text-xs uppercase tracking-widest cursor-pointer"
+                      >
+                        <DoorOpen className="w-4 h-4" />
+                        Hacer Check-In
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                {arrivalsBookings.length === 0 && (
+                  <div className="md:col-span-2 bg-white border border-[#2f4137]/15 p-10 text-center text-[#5a7666]">
+                    No hay reservas pendientes de llegada.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {deskSubTab === 'hospedados' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {inHouseBookings.map((b) => {
+                  const totalStayPlusCharges =
+                    Number(b.total_clp || 0) + Number(b.charges_total_clp || 0);
+                  return (
+                    <div
+                      key={b.id}
+                      className="bg-white border border-[#2f4137]/15 p-5 flex flex-col justify-between gap-4 shadow-sm"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="px-3 py-1 bg-[#2f4137] text-white text-xs font-semibold tracking-wider">
+                            Habitación N° {b.unit_number || '—'}
+                          </span>
+                          <span className="font-mono text-xs text-[#5a7666]">{b.booking_code}</span>
+                        </div>
+                        <h3 className="font-serif text-2xl text-[#2f4137]">{b.guest_name}</h3>
+                        <p className="text-sm text-[#5a7666]">{b.room_title}</p>
+                        <p className="text-xs text-[#5a7666]">
+                          Check-Out programado: <strong>{b.check_out}</strong>
+                        </p>
+                        <div className="pt-2 text-xs space-y-1 bg-[#faf7f2] p-3 border border-[#2f4137]/10">
+                          <div className="flex justify-between">
+                            <span>Estadía base:</span>
+                            <span>${Number(b.total_clp || 0).toLocaleString('es-CL')} CLP</span>
+                          </div>
+                          <div className="flex justify-between text-[#d39364] font-medium">
+                            <span>Consumos extra:</span>
+                            <span>${Number(b.charges_total_clp || 0).toLocaleString('es-CL')} CLP</span>
+                          </div>
+                          <div className="flex justify-between font-semibold text-sm border-t border-[#2f4137]/10 pt-1">
+                            <span>Total acumulado:</span>
+                            <span>${totalStayPlusCharges.toLocaleString('es-CL')} CLP</span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-end gap-2 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => openFolioModal(b)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#2f4137] text-white text-xs uppercase tracking-widest cursor-pointer"
+                        >
+                          <Receipt className="w-3.5 h-3.5" />
+                          Folio / Consumos
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCheckOut(b)}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 border border-[#2f4137]/30 hover:border-[#d39364] text-xs uppercase tracking-widest cursor-pointer"
+                        >
+                          Check-Out
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {inHouseBookings.length === 0 && (
+                  <div className="md:col-span-2 bg-white border border-[#2f4137]/15 p-10 text-center text-[#5a7666]">
+                    No hay huéspedes hospedados en este momento.
+                  </div>
+                )}
+              </div>
+            )}
+
+            {deskSubTab === 'completadas' && (
+              <div className="bg-white border border-[#2f4137]/15 overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-[#f7eee3] text-xs uppercase tracking-wider border-b border-[#2f4137]/15">
+                    <tr>
+                      <th className="py-3 px-4">Código</th>
+                      <th className="py-3 px-4">Huésped</th>
+                      <th className="py-3 px-4">Habitación</th>
+                      <th className="py-3 px-4">Estadía</th>
+                      <th className="py-3 px-4">Total Final CLP</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#2f4137]/10">
+                    {completedBookings.map((b) => (
+                      <tr key={b.id}>
+                        <td className="py-3 px-4 font-mono text-xs">{b.booking_code}</td>
+                        <td className="py-3 px-4 font-medium">{b.guest_name}</td>
+                        <td className="py-3 px-4">
+                          {b.room_title} {b.unit_number ? `(N° ${b.unit_number})` : ''}
+                        </td>
+                        <td className="py-3 px-4 text-xs">
+                          {b.check_in} → {b.check_out}
+                        </td>
+                        <td className="py-3 px-4 font-semibold tabular-nums">
+                          ${(Number(b.total_clp || 0) + Number(b.charges_total_clp || 0)).toLocaleString('es-CL')}
+                        </td>
+                      </tr>
+                    ))}
+                    {completedBookings.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-center text-[#5a7666]">
+                          Aún no hay check-outs completados.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* RECEPCIONISTA: TODAS LAS RESERVAS */}
+        {activeTab === 'reservas' && !isAdmin && (
+          <section className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#2f4137]/15 pb-4">
+              <div>
+                <h2 className="font-serif text-3xl text-[#2f4137]">Todas las Reservas</h2>
+                <p className="text-sm text-[#5a7666]">
+                  Historial completo de reservas ingresadas desde el sitio web.
                 </p>
               </div>
               <button
@@ -588,7 +1139,7 @@ export default function App() {
                   type="text"
                   value={bookingSearch}
                   onChange={(e) => setBookingSearch(e.target.value)}
-                  placeholder="Buscar por código, huésped, correo o habitación..."
+                  placeholder="Buscar por código, huésped, N° habitación..."
                   className="w-full bg-white border border-[#2f4137]/20 pl-10 pr-4 py-2.5 text-sm focus:outline-none focus:border-[#d39364]"
                 />
               </div>
@@ -600,83 +1151,85 @@ export default function App() {
                 <option value="todas">Todos los estados</option>
                 <option value="confirmada">Confirmada</option>
                 <option value="pendiente">Pendiente</option>
+                <option value="hospedado">Hospedado</option>
                 <option value="completada">Completada</option>
                 <option value="cancelada">Cancelada</option>
               </select>
             </div>
 
-            {filteredBookings.length === 0 ? (
-              <div className="bg-white border border-[#2f4137]/15 p-12 text-center text-[#5a7666]">
-                No hay reservas registradas que coincidan con los filtros.
-              </div>
-            ) : (
-              <div className="bg-white border border-[#2f4137]/15 overflow-x-auto shadow-sm">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-[#f7eee3] text-xs uppercase tracking-wider text-[#2f4137] border-b border-[#2f4137]/15">
-                    <tr>
-                      <th className="py-3.5 px-4">Código</th>
-                      <th className="py-3.5 px-4">Huésped</th>
-                      <th className="py-3.5 px-4">Alojamiento</th>
-                      <th className="py-3.5 px-4">Estadía</th>
-                      <th className="py-3.5 px-4">Total CLP</th>
-                      <th className="py-3.5 px-4">Estado</th>
+            <div className="bg-white border border-[#2f4137]/15 overflow-x-auto shadow-sm">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-[#f7eee3] text-xs uppercase tracking-wider text-[#2f4137] border-b border-[#2f4137]/15">
+                  <tr>
+                    <th className="py-3.5 px-4">Código</th>
+                    <th className="py-3.5 px-4">Huésped</th>
+                    <th className="py-3.5 px-4">Alojamiento</th>
+                    <th className="py-3.5 px-4">Estadía</th>
+                    <th className="py-3.5 px-4">Total CLP</th>
+                    <th className="py-3.5 px-4">Estado</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#2f4137]/10">
+                  {filteredBookings.map((b) => (
+                    <tr key={b.id} className="hover:bg-[#faf7f2]/70">
+                      <td className="py-3.5 px-4 font-mono text-xs font-semibold">
+                        {b.booking_code}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <div className="font-medium">{b.guest_name}</div>
+                        <div className="text-xs text-[#5a7666]">{b.guest_email}</div>
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <div className="font-medium">{b.room_title}</div>
+                        {b.unit_number && (
+                          <span className="text-xs text-[#d39364] font-semibold">
+                            Hab. N° {b.unit_number}
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 text-xs tabular-nums">
+                        <div>{b.check_in} → {b.check_out}</div>
+                        <div className="text-[#5a7666]">{b.nights} noche(s)</div>
+                      </td>
+                      <td className="py-3.5 px-4 font-semibold tabular-nums">
+                        ${(Number(b.total_clp || 0) + Number(b.charges_total_clp || 0)).toLocaleString('es-CL')}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <select
+                          value={(b.status || 'confirmada').toLowerCase()}
+                          onChange={(e) => handleBookingStatus(b.id, e.target.value)}
+                          className="bg-[#faf7f2] border border-[#2f4137]/20 px-2.5 py-1.5 text-xs uppercase tracking-wider"
+                        >
+                          <option value="confirmada">Confirmada</option>
+                          <option value="pendiente">Pendiente</option>
+                          <option value="hospedado">Hospedado</option>
+                          <option value="completada">Completada</option>
+                          <option value="cancelada">Cancelada</option>
+                        </select>
+                      </td>
                     </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#2f4137]/10">
-                    {filteredBookings.map((b) => (
-                      <tr key={b.id} className="hover:bg-[#faf7f2]/70">
-                        <td className="py-3.5 px-4 font-mono text-xs font-semibold text-[#2f4137]">
-                          {b.booking_code}
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <div className="font-medium text-[#2f4137]">{b.guest_name}</div>
-                          <div className="text-xs text-[#5a7666]">{b.guest_email}</div>
-                          {b.guest_phone && (
-                            <div className="text-xs text-[#5a7666]">{b.guest_phone}</div>
-                          )}
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <div className="font-medium">{b.room_title}</div>
-                          <div className="text-xs text-[#5a7666]">
-                            {b.adults} adultos{b.children ? `, ${b.children} niños` : ''}
-                          </div>
-                        </td>
-                        <td className="py-3.5 px-4 text-xs tabular-nums">
-                          <div>{b.check_in} → {b.check_out}</div>
-                          <div className="text-[#5a7666]">{b.nights} noche(s)</div>
-                        </td>
-                        <td className="py-3.5 px-4 font-semibold tabular-nums">
-                          ${Number(b.total_clp || 0).toLocaleString('es-CL')}
-                        </td>
-                        <td className="py-3.5 px-4">
-                          <select
-                            value={(b.status || 'confirmada').toLowerCase()}
-                            onChange={(e) => handleBookingStatus(b.id, e.target.value)}
-                            className="bg-[#faf7f2] border border-[#2f4137]/20 px-2.5 py-1.5 text-xs uppercase tracking-wider"
-                          >
-                            <option value="confirmada">Confirmada</option>
-                            <option value="pendiente">Pendiente</option>
-                            <option value="completada">Completada</option>
-                            <option value="cancelada">Cancelada</option>
-                          </select>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
+                  ))}
+                  {filteredBookings.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-10 text-center text-[#5a7666]">
+                        No hay reservas que coincidan con el filtro.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </section>
         )}
 
-        {/* TAB: HABITACIONES (SOLO ADMIN) */}
+        {/* ADMIN: HABITACIONES Y UNIDADES FÍSICAS */}
         {activeTab === 'habitaciones' && isAdmin && (
           <section className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#2f4137]/15 pb-4">
               <div>
                 <h2 className="font-serif text-3xl text-[#2f4137]">Configuración de Habitaciones</h2>
                 <p className="text-sm text-[#5a7666]">
-                  Agrega, edita o elimina habitaciones y controla su disponibilidad en el sitio público.
+                  Sube imágenes optimizadas desde tu computador y define las unidades físicas de cada tipo.
                 </p>
               </div>
               <button
@@ -690,73 +1243,89 @@ export default function App() {
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-              {rooms.map((room) => (
-                <div
-                  key={room.id}
-                  className="bg-white border border-[#2f4137]/15 overflow-hidden flex flex-col justify-between shadow-sm"
-                >
-                  <div>
-                    <div className="h-48 bg-[#2f4137]/10 relative overflow-hidden">
-                      <img
-                        src={room.images?.[0] || HOTEL_IMAGE_PRESETS[0].url}
-                        alt={room.title}
-                        className="w-full h-full object-cover"
-                      />
-                      <span
-                        className={`absolute top-3 right-3 px-2.5 py-1 text-[10px] uppercase tracking-widest font-medium ${
-                          room.available
-                            ? 'bg-[#2f4137] text-white'
-                            : 'bg-red-700 text-white'
-                        }`}
-                      >
-                        {room.available ? 'Disponible' : 'Oculta'}
-                      </span>
-                    </div>
-                    <div className="p-5 space-y-2">
-                      <span className="text-[11px] uppercase tracking-widest text-[#d39364] font-semibold">
-                        {room.category_label} ({room.category})
-                      </span>
-                      <h3 className="font-serif text-2xl text-[#2f4137]">{room.title}</h3>
-                      <p className="text-xs text-[#5a7666] line-clamp-2">{room.short_desc}</p>
-                      <div className="pt-2 flex items-center justify-between text-xs text-[#2f4137] border-t border-[#2f4137]/10">
-                        <span>Capacidad: {room.max_guests} pers.</span>
-                        <span className="font-semibold text-sm tabular-nums">
-                          ${Number(room.price_clp).toLocaleString('es-CL')} CLP / noche
+              {rooms.map((room) => {
+                const units = room.units || [];
+                const activeUnitsCount = units.filter((u) => u.status === 'activa').length;
+                const oooCount = units.filter((u) => u.status === 'fuera_servicio').length;
+                return (
+                  <div
+                    key={room.id}
+                    className="bg-white border border-[#2f4137]/15 overflow-hidden flex flex-col justify-between shadow-sm"
+                  >
+                    <div>
+                      <div className="h-48 bg-[#2f4137]/10 relative overflow-hidden">
+                        <img
+                          src={room.images?.[0] || DEFAULT_FALLBACK_IMAGE}
+                          alt={room.title}
+                          className="w-full h-full object-cover"
+                        />
+                        <span
+                          className={`absolute top-3 right-3 px-2.5 py-1 text-[10px] uppercase tracking-widest font-medium ${
+                            room.available ? 'bg-[#2f4137] text-white' : 'bg-red-700 text-white'
+                          }`}
+                        >
+                          {room.available ? 'Visible en Web' : 'Oculta'}
                         </span>
                       </div>
+                      <div className="p-5 space-y-2">
+                        <span className="text-[11px] uppercase tracking-widest text-[#d39364] font-semibold">
+                          {room.category_label} ({room.category})
+                        </span>
+                        <h3 className="font-serif text-2xl text-[#2f4137]">{room.title}</h3>
+                        <p className="text-xs text-[#5a7666] line-clamp-2">{room.short_desc}</p>
+                        <div className="pt-2 flex items-center justify-between text-xs text-[#2f4137] border-t border-[#2f4137]/10">
+                          <span>Capacidad: {room.max_guests} pers.</span>
+                          <span className="font-semibold text-sm tabular-nums">
+                            ${Number(room.price_clp).toLocaleString('es-CL')} CLP
+                          </span>
+                        </div>
+                        <div className="text-xs bg-[#faf7f2] px-3 py-2 border border-[#2f4137]/10 flex items-center justify-between">
+                          <span>
+                            <strong>{activeUnitsCount}</strong> unidades activas
+                            {oooCount > 0 ? ` · ${oooCount} fuera de servicio` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => openUnitsModal(room)}
+                            className="text-[#d39364] hover:underline font-semibold cursor-pointer"
+                          >
+                            Gestionar N°
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="px-5 py-3 bg-[#faf7f2] border-t border-[#2f4137]/10 flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openEditRoom(room)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#2f4137]/20 bg-white hover:border-[#d39364] cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" /> Editar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteRoom(room)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-red-200 text-red-700 bg-white hover:bg-red-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" /> Eliminar
+                      </button>
                     </div>
                   </div>
-
-                  <div className="px-5 py-3 bg-[#faf7f2] border-t border-[#2f4137]/10 flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => openEditRoom(room)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#2f4137]/20 bg-white hover:border-[#d39364] cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" /> Editar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteRoom(room)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-red-200 text-red-700 bg-white hover:bg-red-50 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" /> Eliminar
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}
 
-        {/* TAB: TIPOS DE HABITACIÓN (SOLO ADMIN) */}
+        {/* ADMIN: TIPOS DE HABITACIÓN */}
         {activeTab === 'tipos' && isAdmin && (
           <section className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#2f4137]/15 pb-4">
               <div>
                 <h2 className="font-serif text-3xl text-[#2f4137]">Tipos de Habitación</h2>
                 <p className="text-sm text-[#5a7666]">
-                  Administra las categorías disponibles (Suite, Cabañas, Familiar, Premium o nuevas).
+                  Administra las categorías del hotel (Suite, Cabañas, Familiar, Premium o nuevas).
                 </p>
               </div>
               <button
@@ -806,7 +1375,81 @@ export default function App() {
           </section>
         )}
 
-        {/* TAB: RECEPCIONISTAS (SOLO ADMIN) */}
+        {/* ADMIN: CATÁLOGO DE SERVICIOS */}
+        {activeTab === 'servicios' && isAdmin && (
+          <section className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#2f4137]/15 pb-4">
+              <div>
+                <h2 className="font-serif text-3xl text-[#2f4137]">Catálogo de Servicios y Consumos</h2>
+                <p className="text-sm text-[#5a7666]">
+                  Define los servicios y comidas con precio fijo que recepción puede cargar al folio del huésped.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={openCreateService}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#d39364] hover:bg-[#b57647] text-white text-xs uppercase tracking-widest cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Nuevo Servicio
+              </button>
+            </div>
+
+            <div className="bg-white border border-[#2f4137]/15 overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-[#f7eee3] text-xs uppercase tracking-wider border-b border-[#2f4137]/15">
+                  <tr>
+                    <th className="py-3.5 px-4">Servicio / Producto</th>
+                    <th className="py-3.5 px-4">Categoría</th>
+                    <th className="py-3.5 px-4">Precio CLP</th>
+                    <th className="py-3.5 px-4">Estado</th>
+                    <th className="py-3.5 px-4 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#2f4137]/10">
+                  {services.map((srv) => (
+                    <tr key={srv.id}>
+                      <td className="py-3.5 px-4 font-medium">{srv.name}</td>
+                      <td className="py-3.5 px-4 uppercase text-xs tracking-wider text-[#5a7666]">
+                        {srv.category}
+                      </td>
+                      <td className="py-3.5 px-4 font-semibold tabular-nums">
+                        ${Number(srv.price_clp).toLocaleString('es-CL')}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <span
+                          className={`px-2.5 py-1 text-[10px] uppercase tracking-wider ${
+                            srv.active ? 'bg-emerald-100 text-emerald-800' : 'bg-gray-200 text-gray-700'
+                          }`}
+                        >
+                          {srv.active ? 'Activo' : 'Inactivo'}
+                        </span>
+                      </td>
+                      <td className="py-3.5 px-4 text-right space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => openEditService(srv)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-[#2f4137]/20 hover:border-[#d39364] cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" /> Editar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteService(srv)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-red-200 text-red-700 hover:bg-red-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Eliminar
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
+        {/* ADMIN: RECEPCIONISTAS */}
         {activeTab === 'recepcionistas' && isAdmin && (
           <section className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#2f4137]/15 pb-4">
@@ -883,7 +1526,7 @@ export default function App() {
           </section>
         )}
 
-        {/* TAB: MI CUENTA (AMBOS PERFILES) */}
+        {/* MI CUENTA (AMBOS PERFILES) */}
         {activeTab === 'cuenta' && (
           <section className="max-w-xl space-y-6">
             <div className="border-b border-[#2f4137]/15 pb-4">
@@ -924,7 +1567,7 @@ export default function App() {
                   required
                   value={pwForm.currentPassword}
                   onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })}
-                  className="w-full border border-[#2f4137]/20 px-3.5 py-2 text-sm focus:outline-none focus:border-[#d39364]"
+                  className="w-full border border-[#2f4137]/20 px-3.5 py-2 text-sm"
                 />
               </div>
               <div>
@@ -937,7 +1580,7 @@ export default function App() {
                   minLength={6}
                   value={pwForm.newPassword}
                   onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })}
-                  className="w-full border border-[#2f4137]/20 px-3.5 py-2 text-sm focus:outline-none focus:border-[#d39364]"
+                  className="w-full border border-[#2f4137]/20 px-3.5 py-2 text-sm"
                 />
               </div>
               <div>
@@ -950,7 +1593,7 @@ export default function App() {
                   minLength={6}
                   value={pwForm.confirmPassword}
                   onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })}
-                  className="w-full border border-[#2f4137]/20 px-3.5 py-2 text-sm focus:outline-none focus:border-[#d39364]"
+                  className="w-full border border-[#2f4137]/20 px-3.5 py-2 text-sm"
                 />
               </div>
               <button
@@ -965,7 +1608,207 @@ export default function App() {
         )}
       </main>
 
-      {/* MODAL HABITACIÓN */}
+      {/* MODAL: CHECK-IN Y ASIGNACIÓN DE HABITACIÓN */}
+      {checkInBooking && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md p-6 space-y-5 border border-[#2f4137]/20">
+            <div className="flex items-center justify-between border-b border-[#2f4137]/15 pb-3">
+              <h3 className="font-serif text-2xl text-[#2f4137]">Realizar Check-In</h3>
+              <button
+                type="button"
+                onClick={() => setCheckInBooking(null)}
+                className="p-1 text-[#5a7666] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-[#faf7f2] p-4 border border-[#2f4137]/15 text-sm space-y-1">
+              <p className="font-semibold text-[#2f4137]">{checkInBooking.guest_name}</p>
+              <p className="text-xs text-[#5a7666]">{checkInBooking.room_title}</p>
+              <p className="text-xs text-[#5a7666]">
+                {checkInBooking.check_in} → {checkInBooking.check_out}
+              </p>
+            </div>
+
+            <form onSubmit={handleConfirmCheckIn} className="space-y-4 text-sm">
+              <div>
+                <label className="block text-xs uppercase tracking-wider mb-1.5 font-medium">
+                  Selecciona el Número de Habitación Disponible *
+                </label>
+                {unitsLoading ? (
+                  <p className="text-xs text-[#5a7666]">Consultando unidades libres...</p>
+                ) : availableUnits.length === 0 ? (
+                  <p className="text-xs text-red-700 bg-red-50 border border-red-200 p-3">
+                    No hay unidades físicas libres para este tipo en este momento.
+                  </p>
+                ) : (
+                  <select
+                    required
+                    value={selectedUnitId}
+                    onChange={(e) => setSelectedUnitId(e.target.value)}
+                    className="w-full border border-[#2f4137]/25 px-3 py-2.5 text-sm"
+                  >
+                    {availableUnits.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        Habitación N° {u.unit_number}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-[#2f4137]/15">
+                <button
+                  type="button"
+                  onClick={() => setCheckInBooking(null)}
+                  className="px-4 py-2 text-xs uppercase tracking-wider border border-[#2f4137]/20 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={availableUnits.length === 0 || !selectedUnitId}
+                  className="px-5 py-2 text-xs uppercase tracking-wider bg-[#2f4137] text-white cursor-pointer disabled:opacity-50"
+                >
+                  Confirmar Check-In
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: FOLIO DE CONSUMOS Y CHECK-OUT */}
+      {folioBooking && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-5 border border-[#2f4137]/20">
+            <div className="flex items-center justify-between border-b border-[#2f4137]/15 pb-3">
+              <div>
+                <h3 className="font-serif text-2xl text-[#2f4137]">
+                  Folio de Estadía · Hab. N° {folioBooking.unit_number}
+                </h3>
+                <p className="text-xs text-[#5a7666]">
+                  {folioBooking.guest_name} · {folioBooking.booking_code}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFolioBooking(null)}
+                className="p-1 text-[#5a7666] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleAddCharge}
+              className="bg-[#faf7f2] p-4 border border-[#2f4137]/15 space-y-3"
+            >
+              <span className="text-xs uppercase tracking-widest font-semibold text-[#2f4137] block">
+                Registrar Consumo o Servicio Extra
+              </span>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <select
+                  required
+                  value={selectedServiceId}
+                  onChange={(e) => setSelectedServiceId(e.target.value)}
+                  className="flex-1 bg-white border border-[#2f4137]/20 px-3 py-2 text-sm"
+                >
+                  {folioServices.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      [{s.category.toUpperCase()}] {s.name} — $
+                      {Number(s.price_clp).toLocaleString('es-CL')} CLP
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="number"
+                  min={1}
+                  max={20}
+                  value={chargeQty}
+                  onChange={(e) => setChargeQty(Math.max(1, Number(e.target.value)))}
+                  className="w-20 bg-white border border-[#2f4137]/20 px-3 py-2 text-sm text-center"
+                />
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-[#d39364] hover:bg-[#b57647] text-white text-xs uppercase tracking-widest cursor-pointer"
+                >
+                  Agregar
+                </button>
+              </div>
+            </form>
+
+            <div className="border border-[#2f4137]/15 overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-[#f7eee3] text-xs uppercase tracking-wider">
+                  <tr>
+                    <th className="py-2.5 px-3">Concepto</th>
+                    <th className="py-2.5 px-3">Cant.</th>
+                    <th className="py-2.5 px-3">Subtotal</th>
+                    <th className="py-2.5 px-3"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#2f4137]/10">
+                  <tr>
+                    <td className="py-2.5 px-3">
+                      Alojamiento ({folioBooking.room_title}, {folioBooking.nights} noches)
+                    </td>
+                    <td className="py-2.5 px-3">1</td>
+                    <td className="py-2.5 px-3 font-medium tabular-nums">
+                      ${Number(folioBooking.total_clp || 0).toLocaleString('es-CL')} CLP
+                    </td>
+                    <td className="py-2.5 px-3"></td>
+                  </tr>
+                  {folioCharges.map((c) => (
+                    <tr key={c.id}>
+                      <td className="py-2.5 px-3">
+                        <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 bg-[#faf7f2] border border-[#2f4137]/15 mr-2">
+                          {c.category}
+                        </span>
+                        {c.description}
+                      </td>
+                      <td className="py-2.5 px-3">{c.quantity}</td>
+                      <td className="py-2.5 px-3 font-medium tabular-nums">
+                        ${(Number(c.quantity) * Number(c.unit_price_clp)).toLocaleString('es-CL')} CLP
+                      </td>
+                      <td className="py-2.5 px-3 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCharge(c.id)}
+                          className="text-red-600 hover:text-red-800 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="bg-[#2f4137] text-white p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <span className="text-xs uppercase tracking-widest text-[#d39364] block">
+                  Total Final del Folio
+                </span>
+                <span className="font-serif text-3xl tabular-nums">
+                  ${folioTotals.grandTotalClp.toLocaleString('es-CL')} CLP
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleCheckOut(folioBooking)}
+                className="px-5 py-2.5 bg-[#d39364] hover:bg-[#b57647] text-white text-xs uppercase tracking-widest cursor-pointer"
+              >
+                Finalizar Estadía (Check-Out)
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL ADMIN: CREAR / EDITAR HABITACIÓN (CARGA DE IMAGEN DESDE ESCRITORIO) */}
       {roomModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-5 border border-[#2f4137]/20">
@@ -976,7 +1819,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setRoomModalOpen(false)}
-                className="p-1 text-[#5a7666] hover:text-[#2f4137] cursor-pointer"
+                className="p-1 text-[#5a7666] cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -1042,35 +1885,75 @@ export default function App() {
                 />
               </div>
 
-              <div>
-                <label className="block text-xs uppercase tracking-wider mb-1">
-                  URL de Imagen *
-                </label>
-                <input
-                  type="url"
-                  required
-                  value={roomForm.imageUrl}
-                  onChange={(e) => setRoomForm({ ...roomForm, imageUrl: e.target.value })}
-                  className="w-full border border-[#2f4137]/20 px-3 py-2 mb-2"
-                />
-                <div className="flex flex-wrap gap-1.5">
-                  {HOTEL_IMAGE_PRESETS.map((p) => (
-                    <button
-                      key={p.url}
-                      type="button"
-                      onClick={() => setRoomForm({ ...roomForm, imageUrl: p.url })}
-                      className="text-[11px] px-2 py-1 bg-[#faf7f2] border border-[#2f4137]/15 hover:border-[#d39364] cursor-pointer"
-                    >
-                      {p.label}
-                    </button>
-                  ))}
+              {!editingRoom && (
+                <div className="grid grid-cols-2 gap-3 bg-[#faf7f2] p-3 border border-[#2f4137]/15">
+                  <div>
+                    <label className="block text-xs uppercase tracking-wider mb-1">
+                      Cantidad de Unidades
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={30}
+                      value={roomForm.initialUnits}
+                      onChange={(e) =>
+                        setRoomForm({ ...roomForm, initialUnits: Number(e.target.value) })
+                      }
+                      className="w-full bg-white border border-[#2f4137]/20 px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs uppercase tracking-wider mb-1">
+                      Numeración desde
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={roomForm.startNumber}
+                      onChange={(e) =>
+                        setRoomForm({ ...roomForm, startNumber: Number(e.target.value) })
+                      }
+                      className="w-full bg-white border border-[#2f4137]/20 px-3 py-2"
+                    />
+                  </div>
                 </div>
+              )}
+
+              <div>
+                <label className="block text-xs uppercase tracking-wider mb-1.5">
+                  Imagen desde tu Computador * (se optimiza automáticamente a WebP)
+                </label>
+                <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-[#2f4137]/25 hover:border-[#d39364] p-4 cursor-pointer bg-[#faf7f2] transition-colors">
+                  <Upload className="w-5 h-5 text-[#d39364]" />
+                  <span className="text-xs font-medium text-[#2f4137]">
+                    {uploadingImage
+                      ? 'Optimizando y subiendo a Vercel Blob...'
+                      : 'Haz clic para seleccionar una imagen (JPG, PNG o WebP)'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    disabled={uploadingImage}
+                    onChange={handleDesktopImageSelect}
+                    className="hidden"
+                  />
+                </label>
+                {uploadStats && (
+                  <p className="text-[11px] text-emerald-700 mt-1.5 font-medium">{uploadStats}</p>
+                )}
+                {roomForm.imageUrl && (
+                  <div className="mt-2 h-32 w-full overflow-hidden border border-[#2f4137]/15">
+                    <img
+                      src={roomForm.imageUrl}
+                      alt="Vista previa"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                )}
               </div>
 
               <div>
-                <label className="block text-xs uppercase tracking-wider mb-1">
-                  Descripción *
-                </label>
+                <label className="block text-xs uppercase tracking-wider mb-1">Descripción *</label>
                 <textarea
                   rows={3}
                   required
@@ -1087,7 +1970,7 @@ export default function App() {
                   onChange={(e) => setRoomForm({ ...roomForm, available: e.target.checked })}
                 />
                 <span className="text-xs uppercase tracking-wider">
-                  Disponible en el sitio público
+                  Visible en el sitio público
                 </span>
               </label>
 
@@ -1101,12 +1984,134 @@ export default function App() {
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 text-xs uppercase tracking-wider bg-[#2f4137] text-white cursor-pointer"
+                  disabled={uploadingImage}
+                  className="px-5 py-2 text-xs uppercase tracking-wider bg-[#2f4137] text-white cursor-pointer disabled:opacity-50"
                 >
                   Guardar
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL ADMIN: GESTIONAR UNIDADES FÍSICAS DE UNA HABITACIÓN */}
+      {unitsModalRoom && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-5 border border-[#2f4137]/20">
+            <div className="flex items-center justify-between border-b border-[#2f4137]/15 pb-3">
+              <div>
+                <h3 className="font-serif text-2xl text-[#2f4137]">
+                  Unidades · {unitsModalRoom.title}
+                </h3>
+                <p className="text-xs text-[#5a7666]">
+                  Define cuántas habitaciones físicas existen y sus números.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUnitsModalRoom(null)}
+                className="p-1 text-[#5a7666] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleBulkAddUnits}
+              className="bg-[#faf7f2] p-4 border border-[#2f4137]/15 space-y-3 text-sm"
+            >
+              <span className="text-xs uppercase tracking-widest font-semibold block">
+                Generar Lote de Unidades
+              </span>
+              <div className="flex items-end gap-2">
+                <div className="flex-1">
+                  <label className="block text-[11px] text-[#5a7666] mb-1">Cantidad</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={bulkUnitsCount}
+                    onChange={(e) => setBulkUnitsCount(Number(e.target.value))}
+                    className="w-full bg-white border border-[#2f4137]/20 px-3 py-1.5"
+                  />
+                </div>
+                <div className="flex-1">
+                  <label className="block text-[11px] text-[#5a7666] mb-1">Desde el N°</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={bulkStartNumber}
+                    onChange={(e) => setBulkStartNumber(Number(e.target.value))}
+                    className="w-full bg-white border border-[#2f4137]/20 px-3 py-1.5"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-[#2f4137] text-white text-xs uppercase tracking-wider cursor-pointer"
+                >
+                  Generar
+                </button>
+              </div>
+            </form>
+
+            <form onSubmit={handleAddSingleUnit} className="flex gap-2 text-sm">
+              <input
+                type="text"
+                value={singleUnitNumber}
+                onChange={(e) => setSingleUnitNumber(e.target.value)}
+                placeholder="Agregar N° individual (ej: 109 o Cabaña A)"
+                className="flex-1 border border-[#2f4137]/20 px-3 py-2"
+              />
+              <button
+                type="submit"
+                className="px-4 py-2 bg-[#d39364] text-white text-xs uppercase tracking-wider cursor-pointer"
+              >
+                Agregar
+              </button>
+            </form>
+
+            <div className="divide-y divide-[#2f4137]/10 border border-[#2f4137]/15">
+              {(unitsModalRoom.units || []).map((u) => (
+                <div key={u.id} className="flex items-center justify-between px-4 py-2.5 text-sm">
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-semibold">Hab. N° {u.unit_number}</span>
+                    <span
+                      className={`text-[10px] uppercase tracking-wider px-2 py-0.5 ${
+                        u.status === 'activa'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {u.status === 'activa' ? 'Activa' : 'Fuera de servicio'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleUnitStatus(u)}
+                      title="Alternar mantención / fuera de servicio"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs border border-[#2f4137]/20 hover:border-[#d39364] cursor-pointer"
+                    >
+                      <Wrench className="w-3 h-3" />
+                      {u.status === 'activa' ? 'Mantención' : 'Activar'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteUnit(u)}
+                      className="p-1 text-red-600 hover:text-red-800 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {(unitsModalRoom.units || []).length === 0 && (
+                <div className="p-6 text-center text-xs text-[#5a7666]">
+                  Esta habitación no tiene unidades físicas asignadas (no se mostrará disponible para reservar).
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}
@@ -1135,7 +2140,6 @@ export default function App() {
                   required
                   value={typeForm.label}
                   onChange={(e) => setTypeForm({ ...typeForm, label: e.target.value })}
-                  placeholder="Ej: Glamping de Lujo"
                   className="w-full border border-[#2f4137]/20 px-3 py-2"
                 />
               </div>
@@ -1148,7 +2152,6 @@ export default function App() {
                     type="text"
                     value={typeForm.slug}
                     onChange={(e) => setTypeForm({ ...typeForm, slug: e.target.value })}
-                    placeholder="ej: glamping"
                     className="w-full border border-[#2f4137]/20 px-3 py-2"
                   />
                 </div>
@@ -1166,6 +2169,91 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setTypeModalOpen(false)}
+                  className="px-4 py-2 text-xs uppercase tracking-wider border border-[#2f4137]/20 cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  className="px-5 py-2 text-xs uppercase tracking-wider bg-[#2f4137] text-white cursor-pointer"
+                >
+                  Guardar
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL CATÁLOGO SERVICIOS */}
+      {serviceModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md p-6 space-y-4 border border-[#2f4137]/20">
+            <div className="flex items-center justify-between border-b border-[#2f4137]/15 pb-3">
+              <h3 className="font-serif text-2xl text-[#2f4137]">
+                {editingService ? 'Editar Servicio' : 'Nuevo Servicio'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setServiceModalOpen(false)}
+                className="p-1 text-[#5a7666] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveService} className="space-y-4 text-sm">
+              <div>
+                <label className="block text-xs uppercase tracking-wider mb-1">Nombre *</label>
+                <input
+                  type="text"
+                  required
+                  value={serviceForm.name}
+                  onChange={(e) => setServiceForm({ ...serviceForm, name: e.target.value })}
+                  className="w-full border border-[#2f4137]/20 px-3 py-2"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs uppercase tracking-wider mb-1">Categoría</label>
+                  <select
+                    value={serviceForm.category}
+                    onChange={(e) => setServiceForm({ ...serviceForm, category: e.target.value })}
+                    className="w-full border border-[#2f4137]/20 px-3 py-2"
+                  >
+                    <option value="comida">Comida</option>
+                    <option value="bebida">Bebida</option>
+                    <option value="spa">Spa / Wellness</option>
+                    <option value="extra">Servicio Extra</option>
+                    <option value="otro">Otro</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs uppercase tracking-wider mb-1">Precio CLP *</label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={500}
+                    required
+                    value={serviceForm.priceClp}
+                    onChange={(e) =>
+                      setServiceForm({ ...serviceForm, priceClp: Number(e.target.value) })
+                    }
+                    className="w-full border border-[#2f4137]/20 px-3 py-2"
+                  />
+                </div>
+              </div>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={serviceForm.active}
+                  onChange={(e) => setServiceForm({ ...serviceForm, active: e.target.checked })}
+                />
+                <span className="text-xs uppercase tracking-wider">Activo para recepción</span>
+              </label>
+              <div className="flex justify-end gap-2 pt-3 border-t border-[#2f4137]/15">
+                <button
+                  type="button"
+                  onClick={() => setServiceModalOpen(false)}
                   className="px-4 py-2 text-xs uppercase tracking-wider border border-[#2f4137]/20 cursor-pointer"
                 >
                   Cancelar
@@ -1221,7 +2309,7 @@ export default function App() {
               </div>
               <div>
                 <label className="block text-xs uppercase tracking-wider mb-1">
-                  {editingRec ? 'Nueva Contraseña (dejar vacío para mantener)' : 'Contraseña *'}
+                  {editingRec ? 'Nueva Contraseña (opcional)' : 'Contraseña *'}
                 </label>
                 <input
                   type="password"
