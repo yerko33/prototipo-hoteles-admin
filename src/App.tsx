@@ -1708,12 +1708,12 @@ export default function App() {
               <span className="text-xs uppercase tracking-widest font-semibold text-[#2f4137] block">
                 Registrar Consumo o Servicio Extra
               </span>
-              <div className="flex flex-col sm:flex-row gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-stretch">
                 <select
                   required
                   value={selectedServiceId}
                   onChange={(e) => setSelectedServiceId(e.target.value)}
-                  className="flex-1 bg-white border border-[#2f4137]/20 px-3 py-2 text-sm"
+                  className="sm:col-span-7 w-full min-w-0 bg-white border border-[#2f4137]/20 px-3 py-2.5 text-sm focus:outline-none focus:border-[#d39364]"
                 >
                   {folioServices.map((s) => (
                     <option key={s.id} value={s.id}>
@@ -1726,14 +1726,17 @@ export default function App() {
                   type="number"
                   min={1}
                   max={20}
+                  aria-label="Cantidad"
+                  title="Cantidad"
                   value={chargeQty}
                   onChange={(e) => setChargeQty(Math.max(1, Number(e.target.value)))}
-                  className="w-20 bg-white border border-[#2f4137]/20 px-3 py-2 text-sm text-center"
+                  className="sm:col-span-2 w-full bg-white border border-[#2f4137]/20 px-3 py-2.5 text-sm text-center focus:outline-none focus:border-[#d39364]"
                 />
                 <button
                   type="submit"
-                  className="px-4 py-2 bg-[#d39364] hover:bg-[#b57647] text-white text-xs uppercase tracking-widest cursor-pointer"
+                  className="sm:col-span-3 w-full px-4 py-2.5 bg-[#d39364] hover:bg-[#b57647] text-white text-xs uppercase tracking-widest font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                 >
+                  <Plus className="w-3.5 h-3.5" />
                   Agregar
                 </button>
               </div>
