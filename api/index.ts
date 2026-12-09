@@ -714,7 +714,7 @@ app.post('/api/bookings/:id/charges', requireAuth, requireReceptionist, async (r
   try {
     const { id } = req.params;
     const { serviceId, quantity } = req.body || {};
-    const qty = Math.max(1, Number(quantity || 1));
+    const qty = Math.min(100, Math.max(1, Math.floor(Number(quantity) || 1)));
     if (!serviceId) {
       return res.status(400).json({ error: 'Selecciona un servicio del catálogo' });
     }
@@ -725,9 +725,11 @@ app.post('/api/bookings/:id/charges', requireAuth, requireReceptionist, async (r
       return res.status(400).json({ error: 'Solo se pueden cargar consumos a huéspedes con check-in activo' });
     }
 
-    const srvRows = await sql`SELECT * FROM service_catalog WHERE id = ${String(serviceId)} LIMIT 1`;
+    const srvRows = await sql`
+      SELECT * FROM service_catalog WHERE id = ${String(serviceId)} AND active = TRUE LIMIT 1
+    `;
     const srv = srvRows[0];
-    if (!srv) return res.status(404).json({ error: 'Servicio no encontrado' });
+    if (!srv) return res.status(404).json({ error: 'Servicio no encontrado o inactivo' });
 
     const chargeId = `chg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const inserted = await sql`
@@ -746,6 +748,11 @@ app.delete('/api/bookings/:id/charges/:chargeId', requireAuth, requireReceptioni
   try {
     const { id, chargeId } = req.params;
     const sql = getSql();
+    const bookingRows = await sql`SELECT id, status FROM bookings WHERE id = ${id} LIMIT 1`;
+    if (!bookingRows[0]) return res.status(404).json({ error: 'Reserva no encontrada' });
+    if (bookingRows[0].status !== 'hospedado') {
+      return res.status(400).json({ error: 'No se pueden eliminar consumos de un folio ya cerrado' });
+    }
     await sql`DELETE FROM booking_charges WHERE id = ${chargeId} AND booking_id = ${id}`;
     return res.json({ success: true });
   } catch (err) {
