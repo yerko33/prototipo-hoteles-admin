@@ -43,6 +43,7 @@ interface SessionPayload {
   email: string;
   name: string;
   role: 'admin' | 'receptionist';
+  tv: number;
   exp: number;
 }
 
@@ -174,6 +175,11 @@ async function initSchemaAndSeed(): Promise<void> {
   await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS unit_number TEXT`;
   await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS checked_in_at TIMESTAMPTZ`;
   await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS checked_out_at TIMESTAMPTZ`;
+  await sql`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_active_unit
+    ON bookings(unit_id)
+    WHERE status = 'hospedado' AND unit_id IS NOT NULL
+  `;
 
   await sql`
     CREATE TABLE IF NOT EXISTS service_catalog (
@@ -208,23 +214,32 @@ async function initSchemaAndSeed(): Promise<void> {
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('admin', 'receptionist')),
       active BOOLEAN NOT NULL DEFAULT TRUE,
+      token_version INTEGER NOT NULL DEFAULT 1,
       created_at TIMESTAMPTZ DEFAULT NOW(),
       updated_at TIMESTAMPTZ DEFAULT NOW()
     )
   `;
+  await sql`ALTER TABLE admin_users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 1`;
 
-  // Seed default users if empty
+  // Seed initial users only from environment variables when table is empty
   const existingUsers = await sql`SELECT COUNT(*)::int AS count FROM admin_users`;
   if ((existingUsers[0]?.count ?? 0) === 0) {
-    const adminHash = hashPassword('AdminNativa2026!');
-    const recepHash = hashPassword('RecepcionNativa2026!');
-    await sql`
-      INSERT INTO admin_users (id, name, email, password_hash, role, active)
-      VALUES
-        ('usr-admin-1', 'Administrador Nativa', 'admin@nativahotel.cl', ${adminHash}, 'admin', TRUE),
-        ('usr-recep-1', 'Recepción Nativa', 'recepcion@nativahotel.cl', ${recepHash}, 'receptionist', TRUE)
-      ON CONFLICT (email) DO NOTHING
-    `;
+    const adminPass = process.env.INITIAL_ADMIN_PASSWORD;
+    const recepPass = process.env.INITIAL_RECEPTIONIST_PASSWORD;
+    if (adminPass) {
+      await sql`
+        INSERT INTO admin_users (id, name, email, password_hash, role, active, token_version)
+        VALUES ('usr-admin-1', 'Administrador Nativa', 'admin@nativahotel.cl', ${hashPassword(adminPass)}, 'admin', TRUE, 1)
+        ON CONFLICT (email) DO NOTHING
+      `;
+    }
+    if (recepPass) {
+      await sql`
+        INSERT INTO admin_users (id, name, email, password_hash, role, active, token_version)
+        VALUES ('usr-recep-1', 'Recepción Nativa', 'recepcion@nativahotel.cl', ${hashPassword(recepPass)}, 'receptionist', TRUE, 1)
+        ON CONFLICT (email) DO NOTHING
+      `;
+    }
   }
 
   // Seed 2 initial physical units per room if room_units is empty
@@ -313,21 +328,22 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
     }
     const sql = getSql();
     const rows = await sql`
-      SELECT id, name, email, role, active
+      SELECT id, name, email, role, active, token_version
       FROM admin_users
       WHERE id = ${session.id}
       LIMIT 1
     `;
     const dbUser = rows[0];
-    if (!dbUser || !dbUser.active) {
+    if (!dbUser || !dbUser.active || (session.tv ?? 1) !== (dbUser.token_version ?? 1)) {
       clearSessionCookie(res);
-      return res.status(401).json({ error: 'Usuario inactivo o no encontrado' });
+      return res.status(401).json({ error: 'Sesión expirada o usuario inactivo' });
     }
     req.user = {
       id: dbUser.id,
       name: dbUser.name,
       email: dbUser.email,
       role: dbUser.role,
+      tv: dbUser.token_version ?? 1,
       exp: session.exp,
     };
     return next();
@@ -360,6 +376,36 @@ function slugify(value: string): string {
     .replace(/^-+|-+$/g, '');
 }
 
+function isSafeImageUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || (parsed.protocol === 'http:' && parsed.hostname === 'localhost');
+  } catch {
+    return false;
+  }
+}
+
+const loginAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function checkLoginRateLimit(key: string): boolean {
+  const now = Date.now();
+  const entry = loginAttempts.get(key);
+  if (!entry || entry.resetAt < now) {
+    return true;
+  }
+  return entry.count < 10;
+}
+
+function recordFailedLogin(key: string) {
+  const now = Date.now();
+  const entry = loginAttempts.get(key);
+  if (!entry || entry.resetAt < now) {
+    loginAttempts.set(key, { count: 1, resetAt: now + 5 * 60_000 });
+  } else {
+    entry.count += 1;
+  }
+}
+
 // --- AUTH ---
 app.post('/api/auth/login', async (req, res) => {
   try {
@@ -368,23 +414,38 @@ app.post('/api/auth/login', async (req, res) => {
     if (!email || !password) {
       return res.status(400).json({ error: 'Ingresa correo y contraseña' });
     }
+    const clientIp =
+      (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
+      req.socket?.remoteAddress ||
+      'unknown';
+    const normalizedEmail = String(email).trim().toLowerCase();
+    const rateKey = `${clientIp}:${normalizedEmail}`;
+    if (!checkLoginRateLimit(rateKey)) {
+      return res.status(429).json({
+        error: 'Demasiados intentos fallidos. Espera 5 minutos antes de intentar nuevamente.',
+      });
+    }
+
     const sql = getSql();
     const rows = await sql`
-      SELECT id, name, email, password_hash, role, active
+      SELECT id, name, email, password_hash, role, active, token_version
       FROM admin_users
-      WHERE LOWER(email) = LOWER(${String(email).trim()})
+      WHERE LOWER(email) = ${normalizedEmail}
       LIMIT 1
     `;
     const user = rows[0];
     if (!user || !user.active || !verifyPassword(String(password), user.password_hash)) {
+      recordFailedLogin(rateKey);
       return res.status(401).json({ error: 'Credenciales inválidas o cuenta inactiva' });
     }
+    loginAttempts.delete(rateKey);
 
     const token = signSessionToken({
       id: user.id,
       email: user.email,
       name: user.name,
       role: user.role,
+      tv: user.token_version ?? 1,
     });
     setSessionCookie(res, token);
 
@@ -436,11 +497,23 @@ app.post('/api/account/password', requireAuth, async (req: AuthedRequest, res) =
       return res.status(400).json({ error: 'La contraseña actual es incorrecta' });
     }
     const nextHash = hashPassword(String(newPassword));
-    await sql`
+    const updatedRows = await sql`
       UPDATE admin_users
-      SET password_hash = ${nextHash}, updated_at = NOW()
+      SET password_hash = ${nextHash}, token_version = COALESCE(token_version, 1) + 1, updated_at = NOW()
       WHERE id = ${req.user!.id}
+      RETURNING id, name, email, role, token_version
     `;
+    const updatedUser = updatedRows[0];
+    if (updatedUser) {
+      const freshToken = signSessionToken({
+        id: updatedUser.id,
+        email: updatedUser.email,
+        name: updatedUser.name,
+        role: updatedUser.role,
+        tv: updatedUser.token_version ?? 1,
+      });
+      setSessionCookie(res, freshToken);
+    }
     return res.json({ success: true, message: 'Contraseña actualizada correctamente' });
   } catch (err) {
     console.error('Change password error:', err);
@@ -503,9 +576,11 @@ app.patch('/api/bookings/:id', requireAuth, requireReceptionist, async (req, res
   try {
     const { id } = req.params;
     const { status } = req.body || {};
-    const allowed = ['confirmada', 'pendiente', 'hospedado', 'completada', 'cancelada'];
+    const allowed = ['confirmada', 'pendiente', 'cancelada'];
     if (!allowed.includes(String(status).toLowerCase())) {
-      return res.status(400).json({ error: 'Estado de reserva inválido' });
+      return res.status(400).json({
+        error: 'Estado inválido (usa Check-In o Check-Out para hospedado/completada)',
+      });
     }
     const sql = getSql();
     const updated = await sql`
@@ -595,7 +670,10 @@ app.post('/api/bookings/:id/checkin', requireAuth, requireReceptionist, async (r
       RETURNING *
     `;
     return res.json({ booking: updated[0] });
-  } catch (err) {
+  } catch (err: any) {
+    if (err?.code === '23505') {
+      return res.status(409).json({ error: 'La habitación seleccionada ya fue ocupada simultáneamente' });
+    }
     console.error('Check-in error:', err);
     return res.status(500).json({ error: 'Error al registrar check-in' });
   }
@@ -811,11 +889,15 @@ app.post('/api/rooms', requireAuth, requireAdmin, async (req, res) => {
     const maxGuests = Math.max(1, Number(b.maxGuests || 2));
     const priceClp = Math.max(0, Number(b.priceClp));
     const priceUsd = Math.max(0, Number(b.priceUsd || Math.round(priceClp / 900)));
-    const images = Array.isArray(b.images) && b.images.length
-      ? b.images
+    const rawImages: string[] = Array.isArray(b.images) && b.images.length
+      ? b.images.map(String)
       : b.imageUrl
       ? [String(b.imageUrl)]
       : ['https://prototipo-hoteles.vercel.app/images/about_cabin_interior.jpg'];
+    const images = rawImages.filter(isSafeImageUrl);
+    if (images.length === 0) {
+      return res.status(400).json({ error: 'La URL de imagen debe usar HTTPS válido' });
+    }
 
     const inserted = await sql`
       INSERT INTO rooms (
@@ -880,11 +962,15 @@ app.put('/api/rooms/:id', requireAuth, requireAdmin, async (req, res) => {
         ? Math.round(priceClp / 900)
         : existing.price_usd;
 
-    const images = Array.isArray(b.images) && b.images.length
-      ? b.images
+    const rawImages: string[] = Array.isArray(b.images) && b.images.length
+      ? b.images.map(String)
       : b.imageUrl
       ? [String(b.imageUrl), ...(Array.isArray(existing.images) ? existing.images.slice(1) : [])]
       : existing.images;
+    const images = rawImages.filter(isSafeImageUrl);
+    if (images.length === 0) {
+      return res.status(400).json({ error: 'La URL de imagen debe usar HTTPS válido' });
+    }
 
     const updated = await sql`
       UPDATE rooms
@@ -1137,16 +1223,21 @@ app.put('/api/receptionists/:id', requireAuth, requireAdmin, async (req, res) =>
     const existing = existingRows[0];
     if (!existing) return res.status(404).json({ error: 'Recepcionista no encontrado' });
 
-    const nextPasswordHash =
-      password && String(password).length >= 6 ? hashPassword(String(password)) : existing.password_hash;
+    const hasPasswordChange = Boolean(password && String(password).length >= 6);
+    const nextPasswordHash = hasPasswordChange
+      ? hashPassword(String(password))
+      : existing.password_hash;
+    const nextActive = active !== undefined ? Boolean(active) : existing.active;
+    const shouldRevoke = hasPasswordChange || !nextActive;
 
     const updated = await sql`
       UPDATE admin_users
       SET
         name = ${name !== undefined ? String(name).trim() : existing.name},
         email = ${email !== undefined ? String(email).trim().toLowerCase() : existing.email},
-        active = ${active !== undefined ? Boolean(active) : existing.active},
+        active = ${nextActive},
         password_hash = ${nextPasswordHash},
+        token_version = ${shouldRevoke ? Number(existing.token_version ?? 1) + 1 : Number(existing.token_version ?? 1)},
         updated_at = NOW()
       WHERE id = ${id}
       RETURNING id, name, email, role, active, created_at, updated_at

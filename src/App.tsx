@@ -794,34 +794,6 @@ export default function App() {
               {loginLoading ? 'Ingresando...' : 'Iniciar Sesión'}
             </button>
           </form>
-
-          <div className="border-t border-[#2f4137]/15 pt-4 space-y-2">
-            <span className="block text-[11px] uppercase tracking-widest text-[#5a7666] text-center">
-              Accesos Rápidos Demo
-            </span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setLoginEmail('admin@nativahotel.cl');
-                  setLoginPassword('AdminNativa2026!');
-                }}
-                className="text-xs py-2 px-2.5 bg-white border border-[#2f4137]/20 hover:border-[#d39364] text-[#2f4137] transition-colors cursor-pointer"
-              >
-                Administrador
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLoginEmail('recepcion@nativahotel.cl');
-                  setLoginPassword('RecepcionNativa2026!');
-                }}
-                className="text-xs py-2 px-2.5 bg-white border border-[#2f4137]/20 hover:border-[#d39364] text-[#2f4137] transition-colors cursor-pointer"
-              >
-                Recepcionista
-              </button>
-            </div>
-          </div>
         </div>
       </div>
     );
