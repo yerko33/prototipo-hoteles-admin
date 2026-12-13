@@ -599,6 +599,180 @@ app.patch('/api/bookings/:id', requireAuth, requireReceptionist, async (req, res
   }
 });
 
+app.put('/api/bookings/:id', requireAuth, requireReceptionist, async (req, res) => {
+  try {
+    const { id } = req.params;
+    const b = req.body || {};
+    const guestName = String(b.guestName || '').trim();
+    const guestEmail = String(b.guestEmail || '').trim();
+    const guestPhone = String(b.guestPhone || '').trim();
+    const roomId = String(b.roomId || '').trim();
+    const checkIn = String(b.checkIn || '').trim();
+    const checkOut = String(b.checkOut || '').trim();
+
+    if (!/^[\p{L}\s'-]{2,120}$/u.test(guestName)) {
+      return res.status(400).json({ error: 'El nombre debe contener solo letras y espacios' });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(guestEmail)) {
+      return res.status(400).json({ error: 'Correo electrónico inválido' });
+    }
+    if (!/^\+?[0-9]{7,15}$/.test(guestPhone)) {
+      return res.status(400).json({ error: 'Teléfono inválido (solo números y + opcional al inicio)' });
+    }
+    const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+    if (!roomId || !isoDateRe.test(checkIn) || !isoDateRe.test(checkOut)) {
+      return res.status(400).json({ error: 'Habitación y fechas válidas son obligatorias' });
+    }
+    const startMs = Date.parse(`${checkIn}T00:00:00Z`);
+    const endMs = Date.parse(`${checkOut}T00:00:00Z`);
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
+      return res.status(400).json({ error: 'La fecha de salida debe ser posterior a la de llegada' });
+    }
+    const nights = Math.min(90, Math.max(1, Math.round((endMs - startMs) / 86_400_000)));
+
+    const sql = getSql();
+    const existingRows = await sql`SELECT * FROM bookings WHERE id = ${id} LIMIT 1`;
+    const existing = existingRows[0];
+    if (!existing) return res.status(404).json({ error: 'Reserva no encontrada' });
+
+    const roomRows = await sql`SELECT id, title, price_clp FROM rooms WHERE id = ${roomId} LIMIT 1`;
+    const room = roomRows[0];
+    if (!room) return res.status(404).json({ error: 'Habitación no encontrada' });
+
+    // Check availability excluding current booking
+    const unitRow = await sql`
+      SELECT COUNT(*)::int AS active_units
+      FROM room_units
+      WHERE room_id = ${room.id} AND status = 'activa'
+    `;
+    const activeUnits = Number(unitRow[0]?.active_units ?? 0);
+    const overlapRow = await sql`
+      SELECT COUNT(*)::int AS booked_count
+      FROM bookings
+      WHERE room_id = ${room.id}
+        AND id <> ${id}
+        AND status IN ('confirmada', 'pendiente', 'hospedado')
+        AND check_in < ${checkOut}
+        AND check_out > ${checkIn}
+    `;
+    const bookedCount = Number(overlapRow[0]?.booked_count ?? 0);
+    if (activeUnits - bookedCount <= 0) {
+      return res.status(409).json({
+        error: `No hay disponibilidad en ${room.title} para las fechas seleccionadas`,
+      });
+    }
+
+    const roomTotalClp = Number(room.price_clp) * nights;
+    const totalClp = roomTotalClp + Number(existing.extras_total_clp || 0);
+    const roomChanged = existing.room_id !== room.id;
+
+    const updated = await sql`
+      UPDATE bookings
+      SET
+        guest_name = ${guestName},
+        guest_email = ${guestEmail},
+        guest_phone = ${guestPhone},
+        room_id = ${room.id},
+        room_title = ${room.title},
+        check_in = ${checkIn},
+        check_out = ${checkOut},
+        nights = ${nights},
+        room_total_clp = ${roomTotalClp},
+        total_clp = ${totalClp},
+        unit_id = ${roomChanged ? null : existing.unit_id},
+        unit_number = ${roomChanged ? null : existing.unit_number}
+      WHERE id = ${id}
+      RETURNING *
+    `;
+
+    return res.json({ booking: updated[0] });
+  } catch (err) {
+    console.error('Edit booking error:', err);
+    return res.status(500).json({ error: 'Error al editar la reserva' });
+  }
+});
+
+app.get('/api/dashboard', requireAuth, requireReceptionist, async (_req, res) => {
+  try {
+    const sql = getSql();
+
+    const guestsRow = await sql`
+      SELECT
+        COALESCE(SUM(CASE WHEN checked_in_at >= CURRENT_DATE THEN guests ELSE 0 END), 0)::int AS today,
+        COALESCE(SUM(CASE WHEN checked_in_at >= date_trunc('week', CURRENT_DATE) THEN guests ELSE 0 END), 0)::int AS week,
+        COALESCE(SUM(CASE WHEN checked_in_at >= date_trunc('month', CURRENT_DATE) THEN guests ELSE 0 END), 0)::int AS month
+      FROM bookings
+      WHERE status IN ('hospedado', 'completada')
+        AND checked_in_at IS NOT NULL
+    `;
+
+    const statusRows = await sql`
+      SELECT status, COUNT(*)::int AS count
+      FROM bookings
+      GROUP BY status
+    `;
+    const statusCounts: Record<string, number> = {
+      confirmada: 0,
+      pendiente: 0,
+      hospedado: 0,
+      completada: 0,
+      cancelada: 0,
+    };
+    for (const s of statusRows) {
+      const key = String(s.status || '').toLowerCase();
+      if (key in statusCounts) {
+        statusCounts[key] = Number(s.count || 0);
+      }
+    }
+
+    const typeRows = await sql`
+      SELECT
+        rt.slug,
+        rt.label,
+        COUNT(DISTINCT CASE WHEN ru.status = 'activa' THEN ru.id END)::int AS total_units,
+        COUNT(DISTINCT CASE WHEN b.status = 'hospedado' AND b.unit_id = ru.id THEN ru.id END)::int AS occupied_units
+      FROM room_types rt
+      LEFT JOIN rooms r ON r.category = rt.slug
+      LEFT JOIN room_units ru ON ru.room_id = r.id
+      LEFT JOIN bookings b ON b.unit_id = ru.id AND b.status = 'hospedado'
+      GROUP BY rt.slug, rt.label, rt.sort_order
+      ORDER BY rt.sort_order ASC, rt.label ASC
+    `;
+
+    const availableByType = typeRows.map((t: any) => {
+      const total = Number(t.total_units || 0);
+      const occupied = Number(t.occupied_units || 0);
+      return {
+        slug: t.slug,
+        label: t.label,
+        totalUnits: total,
+        occupiedUnits: occupied,
+        availableUnits: Math.max(0, total - occupied),
+      };
+    });
+
+    const roomsList = await sql`
+      SELECT id, title, price_clp, category_label
+      FROM rooms
+      ORDER BY created_at ASC
+    `;
+
+    return res.json({
+      guestsReceived: {
+        today: Number(guestsRow[0]?.today || 0),
+        week: Number(guestsRow[0]?.week || 0),
+        month: Number(guestsRow[0]?.month || 0),
+      },
+      statusCounts,
+      availableByType,
+      rooms: roomsList,
+    });
+  } catch (err) {
+    console.error('Dashboard error:', err);
+    return res.status(500).json({ error: 'Error al cargar dashboard' });
+  }
+});
+
 app.get('/api/bookings/:id/available-units', requireAuth, requireReceptionist, async (req, res) => {
   try {
     const { id } = req.params;
