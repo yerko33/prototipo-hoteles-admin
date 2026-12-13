@@ -1404,7 +1404,7 @@ export default function App() {
                   Habitaciones Disponibles por Alojamiento (haz clic para ver los N°)
                 </h3>
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              <div className="space-y-3">
                 {(dashboardData?.availableByRoom || []).map((r) => {
                   const pct = r.totalUnits > 0 ? Math.round((r.availableUnits / r.totalUnits) * 100) : 0;
                   return (
@@ -1412,30 +1412,35 @@ export default function App() {
                       key={r.id}
                       type="button"
                       onClick={() => setSelectedDashboardRoom(r)}
-                      className="text-left bg-white border border-[#2f4137]/15 hover:border-[#d39364] p-5 space-y-2.5 shadow-sm transition-colors cursor-pointer group"
+                      className="w-full text-left bg-white border border-[#2f4137]/15 hover:border-[#d39364] p-4 sm:p-5 shadow-sm transition-colors cursor-pointer group flex flex-col md:flex-row md:items-center md:justify-between gap-4"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <span className="text-[10px] uppercase tracking-widest text-[#d39364] font-semibold block">
-                            {r.categoryLabel}
-                          </span>
-                          <span className="font-serif text-2xl text-[#2f4137] group-hover:text-[#b57647] transition-colors">
-                            {r.title}
-                          </span>
-                        </div>
-                        <span className="text-xs font-semibold text-[#2f4137] bg-[#f7eee3] px-2.5 py-1 tabular-nums shrink-0">
-                          {r.availableUnits} / {r.totalUnits} disp.
+                      <div className="min-w-0 md:w-1/3">
+                        <span className="text-[10px] uppercase tracking-widest text-[#d39364] font-semibold block">
+                          {r.categoryLabel}
+                        </span>
+                        <span className="font-serif text-xl sm:text-2xl text-[#2f4137] group-hover:text-[#b57647] transition-colors block truncate">
+                          {r.title}
                         </span>
                       </div>
-                      <div className="h-2 bg-[#faf7f2] border border-[#2f4137]/10 overflow-hidden">
-                        <div
-                          className="h-full bg-[#d39364] transition-all"
-                          style={{ width: `${pct}%` }}
-                        />
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <div className="flex items-center justify-between text-xs text-[#5a7666]">
+                          <span>Ocupadas ahora: {r.occupiedUnits}</span>
+                          <span className="tabular-nums font-medium text-[#2f4137]">
+                            {pct}% disponible
+                          </span>
+                        </div>
+                        <div className="h-2 bg-[#faf7f2] border border-[#2f4137]/10 overflow-hidden">
+                          <div
+                            className="h-full bg-[#d39364] transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
                       </div>
-                      <div className="flex items-center justify-between text-xs text-[#5a7666]">
-                        <span>Ocupadas ahora: {r.occupiedUnits}</span>
-                        <span className="text-[#d39364] font-medium group-hover:underline">
+                      <div className="flex items-center justify-between md:justify-end gap-4 shrink-0">
+                        <span className="text-xs font-semibold text-[#2f4137] bg-[#f7eee3] px-3 py-1.5 tabular-nums">
+                          {r.availableUnits} / {r.totalUnits} disp.
+                        </span>
+                        <span className="text-xs text-[#d39364] font-medium group-hover:underline whitespace-nowrap">
                           Ver disponibles →
                         </span>
                       </div>
