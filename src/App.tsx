@@ -73,15 +73,19 @@ interface DashboardData {
   rooms: { id: string; title: string; price_clp: number; category_label: string }[];
 }
 
-function groupByRoom(list: BookingItem[]): [string, BookingItem[]][] {
-  const map = new Map<string, BookingItem[]>();
+function groupByKey<T>(list: T[], getKey: (item: T) => string): [string, T[]][] {
+  const map = new Map<string, T[]>();
   for (const item of list) {
-    const key = item.room_title || 'Sin habitación';
+    const key = getKey(item);
     const arr = map.get(key) || [];
     arr.push(item);
     map.set(key, arr);
   }
   return Array.from(map.entries());
+}
+
+function groupByRoom(list: BookingItem[]): [string, BookingItem[]][] {
+  return groupByKey(list, (item) => item.room_title || 'Sin habitación');
 }
 
 const DEFAULT_FALLBACK_IMAGE = 'https://prototipo-hoteles.vercel.app/images/about_cabin_interior.jpg';
@@ -1404,47 +1408,69 @@ export default function App() {
                   Habitaciones Disponibles por Alojamiento (haz clic para ver los N°)
                 </h3>
               </div>
-              <div className="space-y-3">
-                {(dashboardData?.availableByRoom || []).map((r) => {
-                  const pct = r.totalUnits > 0 ? Math.round((r.availableUnits / r.totalUnits) * 100) : 0;
+              <div className="space-y-6">
+                {groupByKey(
+                  dashboardData?.availableByRoom || [],
+                  (r) => r.categoryLabel || 'Sin categoría',
+                ).map(([categoryName, categoryRooms]) => {
+                  const catAvailable = categoryRooms.reduce((sum, r) => sum + r.availableUnits, 0);
+                  const catTotal = categoryRooms.reduce((sum, r) => sum + r.totalUnits, 0);
                   return (
-                    <button
-                      key={r.id}
-                      type="button"
-                      onClick={() => setSelectedDashboardRoom(r)}
-                      className="w-full text-left bg-white border border-[#2f4137]/15 hover:border-[#d39364] p-4 sm:p-5 shadow-sm transition-colors cursor-pointer group flex flex-col md:flex-row md:items-center md:justify-between gap-4"
-                    >
-                      <div className="min-w-0 md:w-1/3">
-                        <span className="text-[10px] uppercase tracking-widest text-[#d39364] font-semibold block">
-                          {r.categoryLabel}
-                        </span>
-                        <span className="font-serif text-xl sm:text-2xl text-[#2f4137] group-hover:text-[#b57647] transition-colors block truncate">
-                          {r.title}
+                    <div key={categoryName} className="space-y-3">
+                      <div className="flex items-center justify-between border-b border-[#2f4137]/15 pb-2">
+                        <h4 className="font-serif text-2xl text-[#2f4137]">{categoryName}</h4>
+                        <span className="text-xs uppercase tracking-widest px-2.5 py-1 bg-[#f7eee3] text-[#2f4137] font-medium tabular-nums">
+                          {catAvailable} / {catTotal} disp.
                         </span>
                       </div>
-                      <div className="flex-1 min-w-0 space-y-1.5">
-                        <div className="flex items-center justify-between text-xs text-[#5a7666]">
-                          <span>Ocupadas ahora: {r.occupiedUnits}</span>
-                          <span className="tabular-nums font-medium text-[#2f4137]">
-                            {pct}% disponible
-                          </span>
-                        </div>
-                        <div className="h-2 bg-[#faf7f2] border border-[#2f4137]/10 overflow-hidden">
-                          <div
-                            className="h-full bg-[#d39364] transition-all"
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
+                      <div className="space-y-3">
+                        {categoryRooms.map((r) => {
+                          const pct =
+                            r.totalUnits > 0
+                              ? Math.round((r.availableUnits / r.totalUnits) * 100)
+                              : 0;
+                          return (
+                            <button
+                              key={r.id}
+                              type="button"
+                              onClick={() => setSelectedDashboardRoom(r)}
+                              className="w-full text-left bg-white border border-[#2f4137]/15 hover:border-[#d39364] p-4 sm:p-5 shadow-sm transition-colors cursor-pointer group flex flex-col md:flex-row md:items-center md:justify-between gap-4"
+                            >
+                              <div className="min-w-0 md:w-1/3">
+                                <span className="text-[10px] uppercase tracking-widest text-[#d39364] font-semibold block">
+                                  {r.categoryLabel}
+                                </span>
+                                <span className="font-serif text-xl sm:text-2xl text-[#2f4137] group-hover:text-[#b57647] transition-colors block truncate">
+                                  {r.title}
+                                </span>
+                              </div>
+                              <div className="flex-1 min-w-0 space-y-1.5">
+                                <div className="flex items-center justify-between text-xs text-[#5a7666]">
+                                  <span>Ocupadas ahora: {r.occupiedUnits}</span>
+                                  <span className="tabular-nums font-medium text-[#2f4137]">
+                                    {pct}% disponible
+                                  </span>
+                                </div>
+                                <div className="h-2 bg-[#faf7f2] border border-[#2f4137]/10 overflow-hidden">
+                                  <div
+                                    className="h-full bg-[#d39364] transition-all"
+                                    style={{ width: `${pct}%` }}
+                                  />
+                                </div>
+                              </div>
+                              <div className="flex items-center justify-between md:justify-end gap-4 shrink-0">
+                                <span className="text-xs font-semibold text-[#2f4137] bg-[#f7eee3] px-3 py-1.5 tabular-nums">
+                                  {r.availableUnits} / {r.totalUnits} disp.
+                                </span>
+                                <span className="text-xs text-[#d39364] font-medium group-hover:underline whitespace-nowrap">
+                                  Ver disponibles →
+                                </span>
+                              </div>
+                            </button>
+                          );
+                        })}
                       </div>
-                      <div className="flex items-center justify-between md:justify-end gap-4 shrink-0">
-                        <span className="text-xs font-semibold text-[#2f4137] bg-[#f7eee3] px-3 py-1.5 tabular-nums">
-                          {r.availableUnits} / {r.totalUnits} disp.
-                        </span>
-                        <span className="text-xs text-[#d39364] font-medium group-hover:underline whitespace-nowrap">
-                          Ver disponibles →
-                        </span>
-                      </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>
