@@ -4,6 +4,7 @@ import {
   BedDouble,
   CalendarCheck,
   CheckCircle2,
+  ChevronDown,
   ClipboardList,
   Coffee,
   DoorOpen,
@@ -133,6 +134,9 @@ export default function App() {
   const [selectedDashboardRoom, setSelectedDashboardRoom] = useState<
     DashboardData['availableByRoom'][number] | null
   >(null);
+  const [expandedDashboardCategories, setExpandedDashboardCategories] = useState<
+    Record<string, boolean>
+  >({});
 
   // Edit booking modal
   const [editingBooking, setEditingBooking] = useState<BookingItem | null>(null);
@@ -1408,68 +1412,97 @@ export default function App() {
                   Habitaciones Disponibles por Alojamiento (haz clic para ver los N°)
                 </h3>
               </div>
-              <div className="space-y-6">
+              <div className="space-y-3">
                 {groupByKey(
                   dashboardData?.availableByRoom || [],
                   (r) => r.categoryLabel || 'Sin categoría',
                 ).map(([categoryName, categoryRooms]) => {
                   const catAvailable = categoryRooms.reduce((sum, r) => sum + r.availableUnits, 0);
                   const catTotal = categoryRooms.reduce((sum, r) => sum + r.totalUnits, 0);
+                  const isOpen = !!expandedDashboardCategories[categoryName];
                   return (
-                    <div key={categoryName} className="space-y-3">
-                      <div className="flex items-center justify-between border-b border-[#2f4137]/15 pb-2">
-                        <h4 className="font-serif text-2xl text-[#2f4137]">{categoryName}</h4>
-                        <span className="text-xs uppercase tracking-widest px-2.5 py-1 bg-[#f7eee3] text-[#2f4137] font-medium tabular-nums">
+                    <div
+                      key={categoryName}
+                      className="bg-white border border-[#2f4137]/15 shadow-sm"
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={isOpen}
+                        onClick={() =>
+                          setExpandedDashboardCategories((prev) => ({
+                            ...prev,
+                            [categoryName]: !prev[categoryName],
+                          }))
+                        }
+                        className="w-full flex items-center justify-between gap-4 px-5 py-4 text-left hover:bg-[#faf7f2] transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <ChevronDown
+                            className={`w-5 h-5 text-[#d39364] shrink-0 transition-transform duration-200 ${
+                              isOpen ? 'rotate-180' : ''
+                            }`}
+                          />
+                          <h4 className="font-serif text-xl sm:text-2xl text-[#2f4137] truncate">
+                            {categoryName}
+                          </h4>
+                          <span className="text-xs text-[#5a7666] hidden sm:inline">
+                            ({categoryRooms.length}{' '}
+                            {categoryRooms.length === 1 ? 'alojamiento' : 'alojamientos'})
+                          </span>
+                        </div>
+                        <span className="text-xs uppercase tracking-widest px-2.5 py-1 bg-[#f7eee3] text-[#2f4137] font-medium tabular-nums shrink-0">
                           {catAvailable} / {catTotal} disp.
                         </span>
-                      </div>
-                      <div className="space-y-3">
-                        {categoryRooms.map((r) => {
-                          const pct =
-                            r.totalUnits > 0
-                              ? Math.round((r.availableUnits / r.totalUnits) * 100)
-                              : 0;
-                          return (
-                            <button
-                              key={r.id}
-                              type="button"
-                              onClick={() => setSelectedDashboardRoom(r)}
-                              className="w-full text-left bg-white border border-[#2f4137]/15 hover:border-[#d39364] p-4 sm:p-5 shadow-sm transition-colors cursor-pointer group flex flex-col md:flex-row md:items-center md:justify-between gap-4"
-                            >
-                              <div className="min-w-0 md:w-1/3">
-                                <span className="text-[10px] uppercase tracking-widest text-[#d39364] font-semibold block">
-                                  {r.categoryLabel}
-                                </span>
-                                <span className="font-serif text-xl sm:text-2xl text-[#2f4137] group-hover:text-[#b57647] transition-colors block truncate">
-                                  {r.title}
-                                </span>
-                              </div>
-                              <div className="flex-1 min-w-0 space-y-1.5">
-                                <div className="flex items-center justify-between text-xs text-[#5a7666]">
-                                  <span>Ocupadas ahora: {r.occupiedUnits}</span>
-                                  <span className="tabular-nums font-medium text-[#2f4137]">
-                                    {pct}% disponible
+                      </button>
+                      {isOpen && (
+                        <div className="border-t border-[#2f4137]/15 bg-[#faf7f2]/60 p-4 space-y-3">
+                          {categoryRooms.map((r) => {
+                            const pct =
+                              r.totalUnits > 0
+                                ? Math.round((r.availableUnits / r.totalUnits) * 100)
+                                : 0;
+                            return (
+                              <button
+                                key={r.id}
+                                type="button"
+                                onClick={() => setSelectedDashboardRoom(r)}
+                                className="w-full text-left bg-white border border-[#2f4137]/15 hover:border-[#d39364] p-4 sm:p-5 shadow-sm transition-colors cursor-pointer group flex flex-col md:flex-row md:items-center md:justify-between gap-4"
+                              >
+                                <div className="min-w-0 md:w-1/3">
+                                  <span className="text-[10px] uppercase tracking-widest text-[#d39364] font-semibold block">
+                                    {r.categoryLabel}
+                                  </span>
+                                  <span className="font-serif text-xl sm:text-2xl text-[#2f4137] group-hover:text-[#b57647] transition-colors block truncate">
+                                    {r.title}
                                   </span>
                                 </div>
-                                <div className="h-2 bg-[#faf7f2] border border-[#2f4137]/10 overflow-hidden">
-                                  <div
-                                    className="h-full bg-[#d39364] transition-all"
-                                    style={{ width: `${pct}%` }}
-                                  />
+                                <div className="flex-1 min-w-0 space-y-1.5">
+                                  <div className="flex items-center justify-between text-xs text-[#5a7666]">
+                                    <span>Ocupadas ahora: {r.occupiedUnits}</span>
+                                    <span className="tabular-nums font-medium text-[#2f4137]">
+                                      {pct}% disponible
+                                    </span>
+                                  </div>
+                                  <div className="h-2 bg-[#faf7f2] border border-[#2f4137]/10 overflow-hidden">
+                                    <div
+                                      className="h-full bg-[#d39364] transition-all"
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
                                 </div>
-                              </div>
-                              <div className="flex items-center justify-between md:justify-end gap-4 shrink-0">
-                                <span className="text-xs font-semibold text-[#2f4137] bg-[#f7eee3] px-3 py-1.5 tabular-nums">
-                                  {r.availableUnits} / {r.totalUnits} disp.
-                                </span>
-                                <span className="text-xs text-[#d39364] font-medium group-hover:underline whitespace-nowrap">
-                                  Ver disponibles →
-                                </span>
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
+                                <div className="flex items-center justify-between md:justify-end gap-4 shrink-0">
+                                  <span className="text-xs font-semibold text-[#2f4137] bg-[#f7eee3] px-3 py-1.5 tabular-nums">
+                                    {r.availableUnits} / {r.totalUnits} disp.
+                                  </span>
+                                  <span className="text-xs text-[#d39364] font-medium group-hover:underline whitespace-nowrap">
+                                    Ver disponibles →
+                                  </span>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
