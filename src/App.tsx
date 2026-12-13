@@ -61,6 +61,15 @@ interface DashboardData {
     occupiedUnits: number;
     availableUnits: number;
   }[];
+  availableByRoom: {
+    id: string;
+    title: string;
+    categoryLabel: string;
+    totalUnits: number;
+    occupiedUnits: number;
+    availableUnits: number;
+    availableUnitNumbers: string[];
+  }[];
   rooms: { id: string; title: string; price_clp: number; category_label: string }[];
 }
 
@@ -117,6 +126,9 @@ export default function App() {
   const [bookingSearch, setBookingSearch] = useState('');
   const [bookingStatusFilter, setBookingStatusFilter] = useState('todas');
   const [dashboardData, setDashboardData] = useState<DashboardData | null>(null);
+  const [selectedDashboardRoom, setSelectedDashboardRoom] = useState<
+    DashboardData['availableByRoom'][number] | null
+  >(null);
 
   // Edit booking modal
   const [editingBooking, setEditingBooking] = useState<BookingItem | null>(null);
@@ -874,7 +886,7 @@ export default function App() {
     { key: 'reservas', label: 'Todas las Reservas', icon: <CalendarCheck className="w-4 h-4" />, role: 'receptionist' },
     { key: 'recepcion', label: 'Llegadas y Huéspedes', icon: <DoorOpen className="w-4 h-4" />, role: 'receptionist' },
     { key: 'habitaciones', label: 'Habitaciones', icon: <BedDouble className="w-4 h-4" />, role: 'admin' },
-    { key: 'tipos', label: 'Tipos de Habitación', icon: <Layers className="w-4 h-4" />, role: 'admin' },
+    { key: 'tipos', label: 'Categorías de Habitaciones', icon: <Layers className="w-4 h-4" />, role: 'admin' },
     { key: 'servicios', label: 'Catálogo Servicios', icon: <Coffee className="w-4 h-4" />, role: 'admin' },
     { key: 'recepcionistas', label: 'Recepcionistas', icon: <Users className="w-4 h-4" />, role: 'admin' },
     { key: 'cuenta', label: 'Mi Cuenta', icon: <KeyRound className="w-4 h-4" />, role: 'both' },
@@ -1377,23 +1389,34 @@ export default function App() {
               </div>
             </div>
 
-            {/* Habitaciones disponibles por tipo */}
+            {/* Habitaciones disponibles por habitación/modelo */}
             <div className="space-y-3">
-              <h3 className="text-xs uppercase tracking-[0.2em] text-[#d39364] font-semibold">
-                Habitaciones Disponibles por Tipo de Alojamiento
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {(dashboardData?.availableByType || []).map((t) => {
-                  const pct = t.totalUnits > 0 ? Math.round((t.availableUnits / t.totalUnits) * 100) : 0;
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs uppercase tracking-[0.2em] text-[#d39364] font-semibold">
+                  Habitaciones Disponibles por Alojamiento (haz clic para ver los N°)
+                </h3>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {(dashboardData?.availableByRoom || []).map((r) => {
+                  const pct = r.totalUnits > 0 ? Math.round((r.availableUnits / r.totalUnits) * 100) : 0;
                   return (
-                    <div
-                      key={t.slug}
-                      className="bg-white border border-[#2f4137]/15 p-5 space-y-2.5 shadow-sm"
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => setSelectedDashboardRoom(r)}
+                      className="text-left bg-white border border-[#2f4137]/15 hover:border-[#d39364] p-5 space-y-2.5 shadow-sm transition-colors cursor-pointer group"
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="font-serif text-2xl text-[#2f4137]">{t.label}</span>
-                        <span className="text-sm font-semibold text-[#2f4137] tabular-nums">
-                          {t.availableUnits} / {t.totalUnits} disponibles
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <span className="text-[10px] uppercase tracking-widest text-[#d39364] font-semibold block">
+                            {r.categoryLabel}
+                          </span>
+                          <span className="font-serif text-2xl text-[#2f4137] group-hover:text-[#b57647] transition-colors">
+                            {r.title}
+                          </span>
+                        </div>
+                        <span className="text-xs font-semibold text-[#2f4137] bg-[#f7eee3] px-2.5 py-1 tabular-nums shrink-0">
+                          {r.availableUnits} / {r.totalUnits} disp.
                         </span>
                       </div>
                       <div className="h-2 bg-[#faf7f2] border border-[#2f4137]/10 overflow-hidden">
@@ -1402,10 +1425,13 @@ export default function App() {
                           style={{ width: `${pct}%` }}
                         />
                       </div>
-                      <p className="text-xs text-[#5a7666]">
-                        Ocupadas ahora (Check-In): {t.occupiedUnits}
-                      </p>
-                    </div>
+                      <div className="flex items-center justify-between text-xs text-[#5a7666]">
+                        <span>Ocupadas ahora: {r.occupiedUnits}</span>
+                        <span className="text-[#d39364] font-medium group-hover:underline">
+                          Ver disponibles →
+                        </span>
+                      </div>
+                    </button>
                   );
                 })}
               </div>
@@ -1550,14 +1576,14 @@ export default function App() {
           </section>
         )}
 
-        {/* ADMIN: TIPOS DE HABITACIÓN */}
+        {/* ADMIN: CATEGORÍAS DE HABITACIONES */}
         {activeTab === 'tipos' && isAdmin && (
           <section className="space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#2f4137]/15 pb-4">
               <div>
-                <h2 className="font-serif text-3xl text-[#2f4137]">Tipos de Habitación</h2>
+                <h2 className="font-serif text-3xl text-[#2f4137]">Categorías de Habitaciones</h2>
                 <p className="text-sm text-[#5a7666]">
-                  Administra las categorías del hotel (Suite, Cabañas, Familiar, Premium o nuevas).
+                  Agrega, edita o elimina las categorías de alojamiento del hotel (Suites, Cabañas, Familiar, Premium o nuevas).
                 </p>
               </div>
               <button
@@ -1566,7 +1592,7 @@ export default function App() {
                 className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#d39364] hover:bg-[#b57647] text-white text-xs uppercase tracking-widest cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                Nuevo Tipo
+                Nueva Categoría
               </button>
             </div>
 
@@ -2357,7 +2383,7 @@ export default function App() {
           <div className="bg-white w-full max-w-md p-6 space-y-4 border border-[#2f4137]/20">
             <div className="flex items-center justify-between border-b border-[#2f4137]/15 pb-3">
               <h3 className="font-serif text-2xl text-[#2f4137]">
-                {editingType ? 'Editar Tipo de Habitación' : 'Nuevo Tipo de Habitación'}
+                {editingType ? 'Editar Categoría de Habitación' : 'Nueva Categoría de Habitación'}
               </h3>
               <button
                 type="button"
@@ -2727,6 +2753,67 @@ export default function App() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {/* MODAL DASHBOARD: HABITACIONES FÍSICAS DISPONIBLES */}
+      {selectedDashboardRoom && (
+        <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md p-6 space-y-4 border border-[#2f4137]/20">
+            <div className="flex items-center justify-between border-b border-[#2f4137]/15 pb-3">
+              <div>
+                <span className="text-[10px] uppercase tracking-widest text-[#d39364] font-semibold block">
+                  {selectedDashboardRoom.categoryLabel}
+                </span>
+                <h3 className="font-serif text-2xl text-[#2f4137]">
+                  {selectedDashboardRoom.title}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedDashboardRoom(null)}
+                className="p-1 text-[#5a7666] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="text-xs text-[#5a7666] flex items-center justify-between bg-[#faf7f2] px-3.5 py-2.5 border border-[#2f4137]/10">
+              <span>Unidades disponibles ahora:</span>
+              <span className="font-semibold text-[#2f4137]">
+                {selectedDashboardRoom.availableUnits} de {selectedDashboardRoom.totalUnits} activas
+              </span>
+            </div>
+
+            {selectedDashboardRoom.availableUnitNumbers.length === 0 ? (
+              <div className="p-6 text-center text-sm text-[#5a7666] bg-[#faf7f2] border border-[#2f4137]/10">
+                No hay habitaciones físicas disponibles en este momento para {selectedDashboardRoom.title}.
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-64 overflow-y-auto">
+                {selectedDashboardRoom.availableUnitNumbers.map((num) => (
+                  <div
+                    key={num}
+                    className="border border-emerald-200 bg-emerald-50 text-emerald-900 px-3 py-2.5 text-center"
+                  >
+                    <span className="text-[10px] uppercase tracking-wider text-emerald-700 block">
+                      Disponible
+                    </span>
+                    <span className="font-serif text-xl font-semibold">N° {num}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="flex justify-end pt-3 border-t border-[#2f4137]/15">
+              <button
+                type="button"
+                onClick={() => setSelectedDashboardRoom(null)}
+                className="px-5 py-2 text-xs uppercase tracking-wider bg-[#2f4137] text-white cursor-pointer"
+              >
+                Cerrar
+              </button>
+            </div>
           </div>
         </div>
       )}

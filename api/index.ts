@@ -757,6 +757,46 @@ app.get('/api/dashboard', requireAuth, requireReceptionist, async (_req, res) =>
       ORDER BY created_at ASC
     `;
 
+    const unitsRows = await sql`
+      SELECT
+        ru.id,
+        ru.room_id,
+        ru.unit_number,
+        ru.status,
+        EXISTS (
+          SELECT 1 FROM bookings b
+          WHERE b.unit_id = ru.id AND b.status = 'hospedado'
+        ) AS is_occupied
+      FROM room_units ru
+      ORDER BY ru.unit_number ASC
+    `;
+
+    const unitsByRoomMap = new Map<string, { total: number; occupied: number; availableNumbers: string[] }>();
+    for (const u of unitsRows) {
+      if (u.status !== 'activa') continue;
+      const entry = unitsByRoomMap.get(u.room_id) || { total: 0, occupied: 0, availableNumbers: [] };
+      entry.total += 1;
+      if (u.is_occupied) {
+        entry.occupied += 1;
+      } else {
+        entry.availableNumbers.push(u.unit_number);
+      }
+      unitsByRoomMap.set(u.room_id, entry);
+    }
+
+    const availableByRoom = roomsList.map((r: any) => {
+      const stats = unitsByRoomMap.get(r.id) || { total: 0, occupied: 0, availableNumbers: [] };
+      return {
+        id: r.id,
+        title: r.title,
+        categoryLabel: r.category_label,
+        totalUnits: stats.total,
+        occupiedUnits: stats.occupied,
+        availableUnits: stats.availableNumbers.length,
+        availableUnitNumbers: stats.availableNumbers,
+      };
+    });
+
     return res.json({
       guestsReceived: {
         today: Number(guestsRow[0]?.today || 0),
@@ -765,6 +805,7 @@ app.get('/api/dashboard', requireAuth, requireReceptionist, async (_req, res) =>
       },
       statusCounts,
       availableByType,
+      availableByRoom,
       rooms: roomsList,
     });
   } catch (err) {
