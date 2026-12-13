@@ -211,7 +211,7 @@ export default function App() {
     apiFetch<{ user: AdminUser }>('/api/auth/me')
       .then((d) => {
         setUser(d.user);
-        setActiveTab(d.user.role === 'admin' ? 'habitaciones' : 'reservas');
+        setActiveTab(d.user.role === 'admin' ? 'tipos' : 'reservas');
       })
       .catch(() => setUser(null))
       .finally(() => setAuthChecked(true));
@@ -262,7 +262,7 @@ export default function App() {
         body: JSON.stringify({ email: loginEmail, password: loginPassword }),
       });
       setUser(data.user);
-      setActiveTab(data.user.role === 'admin' ? 'habitaciones' : 'reservas');
+      setActiveTab(data.user.role === 'admin' ? 'tipos' : 'reservas');
     } catch (err: any) {
       setLoginError(err.message || 'No se pudo iniciar sesión');
     } finally {
@@ -883,19 +883,19 @@ export default function App() {
     icon: React.ReactNode;
     role: 'admin' | 'receptionist' | 'both';
   }[] = [
-    { key: 'reservas', label: 'Todas las Reservas', icon: <CalendarCheck className="w-4 h-4" />, role: 'receptionist' },
-    { key: 'recepcion', label: 'Llegadas y Huéspedes', icon: <DoorOpen className="w-4 h-4" />, role: 'receptionist' },
-    { key: 'habitaciones', label: 'Habitaciones', icon: <BedDouble className="w-4 h-4" />, role: 'admin' },
-    { key: 'tipos', label: 'Categorías de Habitaciones', icon: <Layers className="w-4 h-4" />, role: 'admin' },
-    { key: 'servicios', label: 'Catálogo Servicios', icon: <Coffee className="w-4 h-4" />, role: 'admin' },
-    { key: 'recepcionistas', label: 'Recepcionistas', icon: <Users className="w-4 h-4" />, role: 'admin' },
-    { key: 'cuenta', label: 'Mi Cuenta', icon: <KeyRound className="w-4 h-4" />, role: 'both' },
-    { key: 'dashboard', label: 'Dashboard', icon: <BarChart3 className="w-4 h-4" />, role: 'receptionist' },
+    { key: 'reservas', label: 'Todas las Reservas', icon: <CalendarCheck className="w-4 h-4 shrink-0" />, role: 'receptionist' },
+    { key: 'recepcion', label: 'Llegadas y Huéspedes', icon: <DoorOpen className="w-4 h-4 shrink-0" />, role: 'receptionist' },
+    { key: 'tipos', label: 'Categoría de Habitaciones', icon: <Layers className="w-4 h-4 shrink-0" />, role: 'admin' },
+    { key: 'habitaciones', label: 'Habitaciones', icon: <BedDouble className="w-4 h-4 shrink-0" />, role: 'admin' },
+    { key: 'servicios', label: 'Catálogo Servicios', icon: <Coffee className="w-4 h-4 shrink-0" />, role: 'admin' },
+    { key: 'recepcionistas', label: 'Recepcionistas', icon: <Users className="w-4 h-4 shrink-0" />, role: 'admin' },
+    { key: 'cuenta', label: 'Mi Cuenta', icon: <KeyRound className="w-4 h-4 shrink-0" />, role: 'both' },
+    { key: 'dashboard', label: 'Dashboard', icon: <BarChart3 className="w-4 h-4 shrink-0" />, role: 'receptionist' },
   ];
 
   return (
     <div className="min-h-screen flex flex-col lg:flex-row bg-[#faf7f2] text-[#2f4137]">
-      <aside className="w-full lg:w-68 bg-[#2f4137] text-white flex flex-col justify-between shrink-0 border-r border-[#d39364]/25">
+      <aside className="w-full lg:w-72 bg-[#2f4137] text-white flex flex-col justify-between shrink-0 border-r border-[#d39364]/25">
         <div>
           <div className="p-6 border-b border-[#faf7f2]/15">
             <span className="text-[10px] uppercase tracking-[0.26em] text-[#d39364] block">
@@ -914,14 +914,14 @@ export default function App() {
                     key={item.key}
                     type="button"
                     onClick={() => setActiveTab(item.key)}
-                    className={`w-full flex items-center gap-3 px-4 py-3 text-sm transition-colors cursor-pointer ${
+                    className={`w-full flex items-center gap-3 px-3.5 py-3 text-[13px] text-left transition-colors cursor-pointer ${
                       active
                         ? 'bg-[#d39364] text-white font-medium'
                         : 'text-[#faf7f2]/80 hover:bg-[#faf7f2]/10'
                     }`}
                   >
                     {item.icon}
-                    <span>{item.label}</span>
+                    <span className="whitespace-nowrap">{item.label}</span>
                   </button>
                 );
               })}
