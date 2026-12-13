@@ -147,6 +147,10 @@ export default function App() {
   const [selectedUnitId, setSelectedUnitId] = useState('');
   const [unitsLoading, setUnitsLoading] = useState(false);
 
+  // Check-out modal
+  const [checkOutBooking, setCheckOutBooking] = useState<BookingItem | null>(null);
+  const [checkOutLoading, setCheckOutLoading] = useState(false);
+
   // Folio modal
   const [folioBooking, setFolioBooking] = useState<BookingItem | null>(null);
   const [folioCharges, setFolioCharges] = useState<BookingChargeItem[]>([]);
@@ -417,20 +421,24 @@ export default function App() {
     }
   };
 
-  const handleCheckOut = async (booking: BookingItem) => {
-    if (!window.confirm(`¿Confirmar Check-Out de ${booking.guest_name} (Hab. ${booking.unit_number})?`)) {
-      return;
-    }
+  const confirmCheckOut = async () => {
+    if (!checkOutBooking) return;
+    setCheckOutLoading(true);
     try {
       const res = await apiFetch<{ booking: BookingItem }>(
-        `/api/bookings/${booking.id}/checkout`,
+        `/api/bookings/${checkOutBooking.id}/checkout`,
         { method: 'POST' }
       );
-      setBookings((prev) => prev.map((b) => (b.id === booking.id ? res.booking : b)));
+      setBookings((prev) => prev.map((b) => (b.id === checkOutBooking.id ? res.booking : b)));
+      const unitNum = checkOutBooking.unit_number;
+      setCheckOutBooking(null);
       setFolioBooking(null);
-      showToast('ok', `Check-out completado. Habitación ${booking.unit_number} liberada.`);
+      if (user) loadWorkspaceData(user);
+      showToast('ok', `Check-out completado. Habitación ${unitNum || ''} liberada.`);
     } catch (err: any) {
       showToast('err', err.message);
+    } finally {
+      setCheckOutLoading(false);
     }
   };
 
@@ -1132,7 +1140,7 @@ export default function App() {
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => handleCheckOut(b)}
+                                  onClick={() => setCheckOutBooking(b)}
                                   className="inline-flex items-center gap-1.5 px-4 py-2 border border-[#2f4137]/30 hover:border-[#d39364] text-xs uppercase tracking-widest cursor-pointer"
                                 >
                                   Check-Out
@@ -2059,7 +2067,7 @@ export default function App() {
               </div>
               <button
                 type="button"
-                onClick={() => handleCheckOut(folioBooking)}
+                onClick={() => setCheckOutBooking(folioBooking)}
                 className="px-5 py-2.5 bg-[#d39364] hover:bg-[#b57647] text-white text-xs uppercase tracking-widest cursor-pointer"
               >
                 Finalizar Estadía (Check-Out)
@@ -2812,6 +2820,96 @@ export default function App() {
                 className="px-5 py-2 text-xs uppercase tracking-wider bg-[#2f4137] text-white cursor-pointer"
               >
                 Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* MODAL CONFIRMAR CHECK-OUT */}
+      {checkOutBooking && (
+        <div className="fixed inset-0 z-[60] bg-black/60 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md p-6 space-y-5 border border-[#2f4137]/20 shadow-xl">
+            <div className="flex items-center justify-between border-b border-[#2f4137]/15 pb-3">
+              <div>
+                <span className="text-[10px] uppercase tracking-widest text-[#d39364] font-semibold block">
+                  Cierre de Estadía
+                </span>
+                <h3 className="font-serif text-2xl text-[#2f4137]">Confirmar Check-Out</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckOutBooking(null)}
+                className="p-1 text-[#5a7666] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="bg-[#faf7f2] p-4 border border-[#2f4137]/15 text-sm space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-[#2f4137]">{checkOutBooking.guest_name}</span>
+                <span className="px-2.5 py-0.5 bg-[#2f4137] text-white text-xs font-semibold">
+                  Hab. N° {checkOutBooking.unit_number || '—'}
+                </span>
+              </div>
+              <p className="text-xs text-[#5a7666]">
+                {checkOutBooking.room_title} · {checkOutBooking.booking_code}
+              </p>
+              <div className="pt-2 border-t border-[#2f4137]/10 space-y-1 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-[#5a7666]">Estadía base:</span>
+                  <span>${Number(checkOutBooking.total_clp || 0).toLocaleString('es-CL')} CLP</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#5a7666]">Consumos extra:</span>
+                  <span>
+                    $
+                    {Number(
+                      folioBooking?.id === checkOutBooking.id
+                        ? folioTotals.chargesTotalClp
+                        : checkOutBooking.charges_total_clp || 0
+                    ).toLocaleString('es-CL')}{' '}
+                    CLP
+                  </span>
+                </div>
+                <div className="flex justify-between font-semibold text-sm text-[#2f4137] pt-1 border-t border-[#2f4137]/10">
+                  <span>Total Final:</span>
+                  <span>
+                    $
+                    {(
+                      Number(checkOutBooking.total_clp || 0) +
+                      Number(
+                        folioBooking?.id === checkOutBooking.id
+                          ? folioTotals.chargesTotalClp
+                          : checkOutBooking.charges_total_clp || 0
+                      )
+                    ).toLocaleString('es-CL')}{' '}
+                    CLP
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <p className="text-xs text-[#5a7666]">
+              Al confirmar, la reserva pasará a estado <strong>Completada</strong> y la habitación quedará disponible para nuevos huéspedes.
+            </p>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-[#2f4137]/15">
+              <button
+                type="button"
+                disabled={checkOutLoading}
+                onClick={() => setCheckOutBooking(null)}
+                className="px-4 py-2 text-xs uppercase tracking-wider border border-[#2f4137]/20 cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={checkOutLoading}
+                onClick={confirmCheckOut}
+                className="px-5 py-2 text-xs uppercase tracking-wider bg-[#2f4137] hover:bg-[#23322a] text-white cursor-pointer disabled:opacity-50"
+              >
+                {checkOutLoading ? 'Finalizando...' : 'Confirmar Check-Out'}
               </button>
             </div>
           </div>
