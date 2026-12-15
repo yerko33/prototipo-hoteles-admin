@@ -166,14 +166,21 @@ async function initSchemaAndSeed(): Promise<void> {
 
   const existingUsers = await sql`SELECT COUNT(*)::int AS count FROM admin_users`;
   if ((existingUsers[0]?.count ?? 0) === 0) {
-    const adminHash = hashPassword('AdminNativa2026!');
-    const recepHash = hashPassword('RecepcionNativa2026!');
-    await sql`
-      INSERT INTO admin_users (id, name, email, password_hash, role, active)
-      VALUES
-        ('usr-admin-1', 'Administrador Nativa', 'admin@nativahotel.cl', ${adminHash}, 'admin', TRUE),
-        ('usr-recep-1', 'Recepción Nativa', 'recepcion@nativahotel.cl', ${recepHash}, 'receptionist', TRUE)
-      ON CONFLICT (email) DO NOTHING
-    `;
+    const adminPass = process.env.INITIAL_ADMIN_PASSWORD;
+    const recepPass = process.env.INITIAL_RECEPTIONIST_PASSWORD;
+    if (adminPass) {
+      await sql`
+        INSERT INTO admin_users (id, name, email, password_hash, role, active)
+        VALUES ('usr-admin-1', 'Administrador Nativa', 'admin@nativahotel.cl', ${hashPassword(adminPass)}, 'admin', TRUE)
+        ON CONFLICT (email) DO NOTHING
+      `;
+    }
+    if (recepPass) {
+      await sql`
+        INSERT INTO admin_users (id, name, email, password_hash, role, active)
+        VALUES ('usr-recep-1', 'Recepción Nativa', 'recepcion@nativahotel.cl', ${hashPassword(recepPass)}, 'receptionist', TRUE)
+        ON CONFLICT (email) DO NOTHING
+      `;
+    }
   }
 }

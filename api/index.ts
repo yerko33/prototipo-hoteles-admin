@@ -175,6 +175,36 @@ async function initSchemaAndSeed(): Promise<void> {
   await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS unit_number TEXT`;
   await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS checked_in_at TIMESTAMPTZ`;
   await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS checked_out_at TIMESTAMPTZ`;
+  await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS privacy_policy_version TEXT NOT NULL DEFAULT '1.0'`;
+  await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS consent_timestamp TIMESTAMPTZ`;
+  await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS marketing_opt_in BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS processing_blocked BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sql`ALTER TABLE bookings ADD COLUMN IF NOT EXISTS anonymized_at TIMESTAMPTZ`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS privacy_requests (
+      id TEXT PRIMARY KEY,
+      booking_code TEXT NOT NULL,
+      guest_email TEXT NOT NULL,
+      request_type TEXT NOT NULL,
+      details TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'completada',
+      created_at TIMESTAMPTZ DEFAULT NOW(),
+      resolved_at TIMESTAMPTZ
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY,
+      actor_id TEXT NOT NULL,
+      actor_email TEXT NOT NULL,
+      actor_role TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target_id TEXT DEFAULT '',
+      details TEXT DEFAULT '',
+      ip_address TEXT DEFAULT '',
+      created_at TIMESTAMPTZ DEFAULT NOW()
+    )
+  `;
   await sql`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_bookings_active_unit
     ON bookings(unit_id)
@@ -385,10 +415,42 @@ function isSafeImageUrl(url: string): boolean {
   }
 }
 
+function getClientIp(req: Request): string {
+  return (
+    (req.headers['x-forwarded-for'] as string)?.split(',')[0]?.trim() ||
+    req.socket?.remoteAddress ||
+    'unknown'
+  );
+}
+
+async function recordAuditLog(
+  sql: ReturnType<typeof getSql>,
+  req: AuthedRequest,
+  action: string,
+  targetId: string,
+  details: string
+) {
+  if (!req.user) return;
+  try {
+    const id = `aud-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    await sql`
+      INSERT INTO audit_logs (id, actor_id, actor_email, actor_role, action, target_id, details, ip_address)
+      VALUES (${id}, ${req.user.id}, ${req.user.email}, ${req.user.role}, ${action}, ${targetId}, ${details}, ${getClientIp(req)})
+    `;
+  } catch (err) {
+    console.error('Audit log error:', err);
+  }
+}
+
 const loginAttempts = new Map<string, { count: number; resetAt: number }>();
 
 function checkLoginRateLimit(key: string): boolean {
   const now = Date.now();
+  if (loginAttempts.size > 100) {
+    for (const [k, v] of loginAttempts.entries()) {
+      if (v.resetAt < now) loginAttempts.delete(k);
+    }
+  }
   const entry = loginAttempts.get(key);
   if (!entry || entry.resetAt < now) {
     return true;
@@ -514,6 +576,7 @@ app.post('/api/account/password', requireAuth, async (req: AuthedRequest, res) =
       });
       setSessionCookie(res, freshToken);
     }
+    await recordAuditLog(sql, req, 'password_change', req.user!.id, 'Actualización de contraseña propia');
     return res.json({ success: true, message: 'Contraseña actualizada correctamente' });
   } catch (err) {
     console.error('Change password error:', err);
@@ -572,7 +635,7 @@ app.get('/api/bookings', requireAuth, requireReceptionist, async (_req, res) => 
   }
 });
 
-app.patch('/api/bookings/:id', requireAuth, requireReceptionist, async (req, res) => {
+app.patch('/api/bookings/:id', requireAuth, requireReceptionist, async (req: AuthedRequest, res) => {
   try {
     const { id } = req.params;
     const { status } = req.body || {};
@@ -583,15 +646,22 @@ app.patch('/api/bookings/:id', requireAuth, requireReceptionist, async (req, res
       });
     }
     const sql = getSql();
+    const existing = await sql`SELECT id, processing_blocked, anonymized_at FROM bookings WHERE id = ${id} LIMIT 1`;
+    if (!existing[0]) {
+      return res.status(404).json({ error: 'Reserva no encontrada' });
+    }
+    if (existing[0].processing_blocked || existing[0].anonymized_at) {
+      return res.status(423).json({
+        error: 'El tratamiento de esta reserva está bloqueado temporalmente o anonimizado (Ley N° 21.719).',
+      });
+    }
     const updated = await sql`
       UPDATE bookings
       SET status = ${String(status).toLowerCase()}
       WHERE id = ${id}
       RETURNING *
     `;
-    if (!updated[0]) {
-      return res.status(404).json({ error: 'Reserva no encontrada' });
-    }
+    await recordAuditLog(sql, req, 'booking_status_change', id, `Estado -> ${String(status).toLowerCase()}`);
     return res.json({ booking: updated[0] });
   } catch (err) {
     console.error('Update booking error:', err);
@@ -599,7 +669,7 @@ app.patch('/api/bookings/:id', requireAuth, requireReceptionist, async (req, res
   }
 });
 
-app.put('/api/bookings/:id', requireAuth, requireReceptionist, async (req, res) => {
+app.put('/api/bookings/:id', requireAuth, requireReceptionist, async (req: AuthedRequest, res) => {
   try {
     const { id } = req.params;
     const b = req.body || {};
@@ -634,6 +704,11 @@ app.put('/api/bookings/:id', requireAuth, requireReceptionist, async (req, res) 
     const existingRows = await sql`SELECT * FROM bookings WHERE id = ${id} LIMIT 1`;
     const existing = existingRows[0];
     if (!existing) return res.status(404).json({ error: 'Reserva no encontrada' });
+    if (existing.processing_blocked || existing.anonymized_at) {
+      return res.status(423).json({
+        error: 'El tratamiento de esta reserva está bloqueado temporalmente o anonimizado (Ley N° 21.719).',
+      });
+    }
 
     const roomRows = await sql`SELECT id, title, price_clp FROM rooms WHERE id = ${roomId} LIMIT 1`;
     const room = roomRows[0];
@@ -685,6 +760,7 @@ app.put('/api/bookings/:id', requireAuth, requireReceptionist, async (req, res) 
       RETURNING *
     `;
 
+    await recordAuditLog(sql, req, 'booking_edit', id, `Edición de reserva ${existing.booking_code}`);
     return res.json({ booking: updated[0] });
   } catch (err) {
     console.error('Edit booking error:', err);
@@ -844,7 +920,7 @@ app.get('/api/bookings/:id/available-units', requireAuth, requireReceptionist, a
   }
 });
 
-app.post('/api/bookings/:id/checkin', requireAuth, requireReceptionist, async (req, res) => {
+app.post('/api/bookings/:id/checkin', requireAuth, requireReceptionist, async (req: AuthedRequest, res) => {
   try {
     const { id } = req.params;
     const { unitId } = req.body || {};
@@ -855,6 +931,11 @@ app.post('/api/bookings/:id/checkin', requireAuth, requireReceptionist, async (r
     const bookingRows = await sql`SELECT * FROM bookings WHERE id = ${id} LIMIT 1`;
     const booking = bookingRows[0];
     if (!booking) return res.status(404).json({ error: 'Reserva no encontrada' });
+    if (booking.processing_blocked || booking.anonymized_at) {
+      return res.status(423).json({
+        error: 'El tratamiento de esta reserva está bloqueado temporalmente o anonimizado.',
+      });
+    }
     if (booking.status !== 'confirmada' && booking.status !== 'pendiente') {
       return res.status(400).json({ error: 'Solo se puede hacer check-in a reservas confirmadas o pendientes' });
     }
@@ -884,6 +965,7 @@ app.post('/api/bookings/:id/checkin', requireAuth, requireReceptionist, async (r
       WHERE id = ${id}
       RETURNING *
     `;
+    await recordAuditLog(sql, req, 'booking_checkin', id, `Check-In unidad ${unit.unit_number}`);
     return res.json({ booking: updated[0] });
   } catch (err: any) {
     if (err?.code === '23505') {
@@ -976,7 +1058,7 @@ app.delete('/api/bookings/:id/charges/:chargeId', requireAuth, requireReceptioni
   }
 });
 
-app.post('/api/bookings/:id/checkout', requireAuth, requireReceptionist, async (req, res) => {
+app.post('/api/bookings/:id/checkout', requireAuth, requireReceptionist, async (req: AuthedRequest, res) => {
   try {
     const { id } = req.params;
     const sql = getSql();
@@ -989,6 +1071,7 @@ app.post('/api/bookings/:id/checkout', requireAuth, requireReceptionist, async (
     if (!updated[0]) {
       return res.status(400).json({ error: 'La reserva debe estar en estado Hospedado para hacer check-out' });
     }
+    await recordAuditLog(sql, req, 'booking_checkout', id, `Check-Out reserva ${updated[0].booking_code}`);
     return res.json({ booking: updated[0] });
   } catch (err) {
     console.error('Check-out error:', err);
@@ -1407,7 +1490,7 @@ app.get('/api/receptionists', requireAuth, requireAdmin, async (_req, res) => {
   }
 });
 
-app.post('/api/receptionists', requireAuth, requireAdmin, async (req, res) => {
+app.post('/api/receptionists', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
   try {
     const { name, email, password } = req.body || {};
     if (!name || !email || !password || String(password).length < 6) {
@@ -1427,6 +1510,7 @@ app.post('/api/receptionists', requireAuth, requireAdmin, async (req, res) => {
       VALUES (${id}, ${String(name).trim()}, ${String(email).trim().toLowerCase()}, ${hash}, 'receptionist', TRUE)
       RETURNING id, name, email, role, active, created_at
     `;
+    await recordAuditLog(sql, req, 'receptionist_create', id, `Creación recepcionista ${String(email).trim().toLowerCase()}`);
     return res.status(201).json({ receptionist: inserted[0] });
   } catch (err) {
     console.error('Create receptionist error:', err);
@@ -1434,7 +1518,7 @@ app.post('/api/receptionists', requireAuth, requireAdmin, async (req, res) => {
   }
 });
 
-app.put('/api/receptionists/:id', requireAuth, requireAdmin, async (req, res) => {
+app.put('/api/receptionists/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
   try {
     const { id } = req.params;
     const { name, email, active, password } = req.body || {};
@@ -1464,6 +1548,7 @@ app.put('/api/receptionists/:id', requireAuth, requireAdmin, async (req, res) =>
       WHERE id = ${id}
       RETURNING id, name, email, role, active, created_at, updated_at
     `;
+    await recordAuditLog(sql, req, 'receptionist_update', id, `Actualización recepcionista ${existing.email}`);
     return res.json({ receptionist: updated[0] });
   } catch (err) {
     console.error('Update receptionist error:', err);
@@ -1471,15 +1556,54 @@ app.put('/api/receptionists/:id', requireAuth, requireAdmin, async (req, res) =>
   }
 });
 
-app.delete('/api/receptionists/:id', requireAuth, requireAdmin, async (req, res) => {
+app.delete('/api/receptionists/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
   try {
     const { id } = req.params;
     const sql = getSql();
     await sql`DELETE FROM admin_users WHERE id = ${id} AND role = 'receptionist'`;
+    await recordAuditLog(sql, req, 'receptionist_delete', id, 'Eliminación de cuenta recepcionista');
     return res.json({ success: true });
   } catch (err) {
     console.error('Delete receptionist error:', err);
     return res.status(500).json({ error: 'Error al eliminar recepcionista' });
+  }
+});
+
+// --- SOLICITUDES DE PRIVACIDAD ARCOPB (SOLO RECEPCIONISTA) ---
+app.get('/api/privacy-requests', requireAuth, requireReceptionist, async (_req, res) => {
+  try {
+    const sql = getSql();
+    const rows = await sql`
+      SELECT id, booking_code, guest_email, request_type, details, status, created_at, resolved_at
+      FROM privacy_requests
+      ORDER BY CASE WHEN status = 'pendiente' THEN 0 ELSE 1 END, created_at DESC
+      LIMIT 150
+    `;
+    return res.json({ requests: rows });
+  } catch (err) {
+    console.error('Get privacy requests error:', err);
+    return res.status(500).json({ error: 'Error al cargar solicitudes de privacidad' });
+  }
+});
+
+app.patch('/api/privacy-requests/:id', requireAuth, requireReceptionist, async (req: AuthedRequest, res) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body || {};
+    const nextStatus = status === 'rechazada' ? 'rechazada' : 'completada';
+    const sql = getSql();
+    const updated = await sql`
+      UPDATE privacy_requests
+      SET status = ${nextStatus}, resolved_at = NOW()
+      WHERE id = ${id}
+      RETURNING *
+    `;
+    if (!updated[0]) return res.status(404).json({ error: 'Solicitud no encontrada' });
+    await recordAuditLog(sql, req, 'privacy_request_resolve', id, `Solicitud ${updated[0].booking_code} -> ${nextStatus}`);
+    return res.json({ request: updated[0] });
+  } catch (err) {
+    console.error('Resolve privacy request error:', err);
+    return res.status(500).json({ error: 'Error al actualizar solicitud de privacidad' });
   }
 });
 

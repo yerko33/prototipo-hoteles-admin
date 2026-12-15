@@ -18,6 +18,7 @@ import {
   Search,
   Settings2,
   Shield,
+  ShieldCheck,
   Trash2,
   Upload,
   UserCheck,
@@ -29,6 +30,7 @@ import {
   AdminUser,
   BookingChargeItem,
   BookingItem,
+  PrivacyRequestItem,
   RoomItem,
   RoomTypeItem,
   RoomUnitItem,
@@ -40,6 +42,7 @@ type TabKey =
   | 'reservas'
   | 'recepcion'
   | 'dashboard'
+  | 'privacidad'
   | 'habitaciones'
   | 'tipos'
   | 'servicios'
@@ -120,6 +123,7 @@ export default function App() {
 
   // Shared Data
   const [bookings, setBookings] = useState<BookingItem[]>([]);
+  const [privacyRequests, setPrivacyRequests] = useState<PrivacyRequestItem[]>([]);
   const [rooms, setRooms] = useState<RoomItem[]>([]);
   const [roomTypes, setRoomTypes] = useState<RoomTypeItem[]>([]);
   const [services, setServices] = useState<ServiceCatalogItem[]>([]);
@@ -244,12 +248,16 @@ export default function App() {
         setServices(srvRes.services);
         setReceptionists(recsRes.receptionists);
       } else {
-        const [bookingsRes, dashRes] = await Promise.all([
+        const [bookingsRes, dashRes, privRes] = await Promise.all([
           apiFetch<{ bookings: BookingItem[] }>('/api/bookings'),
           apiFetch<DashboardData>('/api/dashboard'),
+          apiFetch<{ requests: PrivacyRequestItem[] }>('/api/privacy-requests').catch(() => ({
+            requests: [],
+          })),
         ]);
         setBookings(bookingsRes.bookings);
         setDashboardData(dashRes);
+        setPrivacyRequests(privRes.requests);
       }
     } catch (err: any) {
       showToast('err', err.message || 'Error al cargar datos');
@@ -279,6 +287,22 @@ export default function App() {
       setLoginError(err.message || 'No se pudo iniciar sesión');
     } finally {
       setLoginLoading(false);
+    }
+  };
+
+  const handleResolvePrivacyRequest = async (
+    id: string,
+    status: 'completada' | 'rechazada'
+  ) => {
+    try {
+      await apiFetch(`/api/privacy-requests/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      showToast('ok', `Solicitud marcada como ${status}`);
+      if (user) await loadWorkspaceData(user);
+    } catch (err: any) {
+      showToast('err', err.message || 'No se pudo actualizar la solicitud');
     }
   };
 
@@ -886,6 +910,10 @@ export default function App() {
             >
               {loginLoading ? 'Ingresando...' : 'Iniciar Sesión'}
             </button>
+
+            <p className="text-[11px] text-[#5a7666] leading-relaxed border-t border-[#2f4137]/10 pt-3">
+              Acceso restringido a personal autorizado. Toda consulta y modificación de datos personales queda registrada (Ley N° 19.628 y Ley N° 21.719).
+            </p>
           </form>
         </div>
       </div>
@@ -907,6 +935,7 @@ export default function App() {
     { key: 'recepcionistas', label: 'Recepcionistas', icon: <Users className="w-4 h-4 shrink-0" />, role: 'admin' },
     { key: 'cuenta', label: 'Mi Cuenta', icon: <KeyRound className="w-4 h-4 shrink-0" />, role: 'both' },
     { key: 'dashboard', label: 'Dashboard', icon: <BarChart3 className="w-4 h-4 shrink-0" />, role: 'receptionist' },
+    { key: 'privacidad', label: 'Privacidad (ARCOPB)', icon: <ShieldCheck className="w-4 h-4 shrink-0" />, role: 'receptionist' },
   ];
 
   return (
@@ -1272,11 +1301,21 @@ export default function App() {
                 <tbody className="divide-y divide-[#2f4137]/10">
                   {filteredBookings.map((b) => {
                     const st = (b.status || 'confirmada').toLowerCase();
-                    const isLockedState = st === 'hospedado' || st === 'completada';
+                    const isPrivacyLocked = Boolean(b.processing_blocked || b.anonymized_at);
+                    const isLockedState = st === 'hospedado' || st === 'completada' || isPrivacyLocked;
                     return (
                       <tr key={b.id} className="hover:bg-[#faf7f2]/70">
                         <td className="py-3.5 px-4 font-mono text-xs font-semibold">
-                          {b.booking_code}
+                          <div>{b.booking_code}</div>
+                          {b.anonymized_at ? (
+                            <span className="inline-block mt-1 px-1.5 py-0.5 text-[10px] uppercase bg-stone-200 text-stone-700 font-sans">
+                              Anonimizado
+                            </span>
+                          ) : b.processing_blocked ? (
+                            <span className="inline-block mt-1 px-1.5 py-0.5 text-[10px] uppercase bg-amber-100 text-amber-800 font-sans">
+                              Bloqueado ARCOPB
+                            </span>
+                          ) : null}
                         </td>
                         <td className="py-3.5 px-4">
                           <div className="font-medium">{b.guest_name}</div>
@@ -1320,6 +1359,12 @@ export default function App() {
                         <td className="py-3.5 px-4 text-right">
                           <button
                             type="button"
+                            disabled={isPrivacyLocked}
+                            title={
+                              isPrivacyLocked
+                                ? 'Reserva bloqueada o anonimizada por privacidad'
+                                : 'Editar reserva'
+                            }
                             onClick={() => {
                               setEditingBooking(b);
                               setEditBookingForm({
@@ -1331,7 +1376,7 @@ export default function App() {
                                 checkOut: b.check_out,
                               });
                             }}
-                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-[#2f4137]/20 bg-white hover:border-[#d39364] cursor-pointer"
+                            className="inline-flex items-center gap-1 px-3 py-1.5 text-xs border border-[#2f4137]/20 bg-white hover:border-[#d39364] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                           >
                             <Edit3 className="w-3.5 h-3.5" /> Editar
                           </button>
@@ -1854,6 +1899,102 @@ export default function App() {
               </table>
             </div>
           </section>
+        )}
+
+        {/* PRIVACIDAD ARCOPB (RECEPCIONISTA) */}
+        {activeTab === 'privacidad' && !isAdmin && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="font-serif text-3xl text-[#2f4137]">
+                  Solicitudes de Privacidad (ARCOPB)
+                </h2>
+                <p className="text-sm text-[#5a7666]">
+                  Registro de derechos ejercidos por titulares (plazo legal de respuesta: 2 días hábiles, Art. 16° Ley N° 19.628).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => user && loadWorkspaceData(user)}
+                className="inline-flex items-center gap-2 px-4 py-2 border border-[#2f4137]/25 bg-white text-xs uppercase tracking-wider hover:border-[#d39364] cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingData ? 'animate-spin' : ''}`} />
+                Actualizar
+              </button>
+            </div>
+
+            {privacyRequests.length === 0 ? (
+              <div className="bg-white border border-[#2f4137]/15 p-10 text-center text-sm text-[#5a7666]">
+                No hay solicitudes ARCOPB registradas aún.
+              </div>
+            ) : (
+              <div className="bg-white border border-[#2f4137]/15 overflow-x-auto shadow-sm">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-[#f7eee3] text-xs uppercase tracking-wider text-[#2f4137] border-b border-[#2f4137]/15">
+                    <tr>
+                      <th className="py-3.5 px-4">Fecha</th>
+                      <th className="py-3.5 px-4">Reserva</th>
+                      <th className="py-3.5 px-4">Titular</th>
+                      <th className="py-3.5 px-4">Derecho</th>
+                      <th className="py-3.5 px-4">Detalle</th>
+                      <th className="py-3.5 px-4">Estado</th>
+                      <th className="py-3.5 px-4 text-right">Acción</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#2f4137]/10">
+                    {privacyRequests.map((pr) => (
+                      <tr key={pr.id} className="hover:bg-[#faf7f2]/70">
+                        <td className="py-3 px-4 text-xs tabular-nums text-[#5a7666]">
+                          {new Date(pr.created_at).toLocaleString('es-CL')}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs font-semibold">
+                          {pr.booking_code}
+                        </td>
+                        <td className="py-3 px-4 text-xs">{pr.guest_email}</td>
+                        <td className="py-3 px-4 text-xs uppercase font-medium text-[#2f4137]">
+                          {pr.request_type}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-[#5a7666]">{pr.details}</td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`inline-block px-2 py-0.5 text-[11px] uppercase tracking-wider ${
+                              pr.status === 'pendiente'
+                                ? 'bg-amber-100 text-amber-800 font-semibold'
+                                : 'bg-[#f7eee3] text-[#2f4137]'
+                            }`}
+                          >
+                            {pr.status}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          {pr.status === 'pendiente' ? (
+                            <div className="inline-flex gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleResolvePrivacyRequest(pr.id, 'completada')}
+                                className="px-2.5 py-1 bg-[#2f4137] text-white text-xs cursor-pointer"
+                              >
+                                Resolver
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleResolvePrivacyRequest(pr.id, 'rechazada')}
+                                className="px-2.5 py-1 border border-red-300 text-red-700 text-xs cursor-pointer"
+                              >
+                                Rechazar
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-xs text-[#5a7666]">Cerrada</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         )}
 
         {/* MI CUENTA (AMBOS PERFILES) */}

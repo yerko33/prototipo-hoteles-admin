@@ -90,5 +90,18 @@ export interface BookingItem {
   unit_number?: string | null;
   checked_in_at?: string | null;
   checked_out_at?: string | null;
+  processing_blocked?: boolean;
+  anonymized_at?: string | null;
   created_at: string;
+}
+
+export interface PrivacyRequestItem {
+  id: string;
+  booking_code: string;
+  guest_email: string;
+  request_type: string;
+  details: string;
+  status: string;
+  created_at: string;
+  resolved_at: string | null;
 }
